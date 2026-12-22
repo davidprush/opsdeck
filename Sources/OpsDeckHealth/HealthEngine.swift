@@ -191,15 +191,61 @@ public enum HealthEvaluator {
         return alerts
     }
 
-    public static func overallFleetBanner(nodes: [FleetNode], alerts: [FleetAlert]) -> (label: String, isHealthy: Bool) {
-        let activeCritical = alerts.contains { !$0.acknowledged && ($0.severity == .critical) }
-        if activeCritical {
-            return ("FLEET ATTENTION", false)
+    /// Counts each Mac once, under its worst current state. Acknowledging an alert silences it but does
+    /// not change the state of the Mac, so it does not change the banner.
+    public static func overallFleetBanner(nodes: [FleetNode], rolePlan: RolePlanSnapshot, alerts: [FleetAlert]) -> FleetBanner {
+        guard nodes.contains(where: \.isOnline) else { return FleetBanner(label: "FLEET OFFLINE", level: .critical) }
+
+        var counts: [(name: String, count: Int)] = [("CRITICAL", 0), ("WARNING", 0), ("WATCH", 0), ("UNAVAILABLE", 0)]
+        for node in nodes {
+            let level = evaluateNode(node, rolePlan: rolePlan).level
+            let severities = Set(alerts.filter { $0.nodeID == node.id }.map(\.severity))
+            if level == .unavailable {
+                counts[3].count += 1
+            } else if level == .degraded || severities.contains(.critical) {
+                counts[0].count += 1
+            } else if severities.contains(.warning) {
+                counts[1].count += 1
+            } else if level == .watch || severities.contains(.watch) {
+                counts[2].count += 1
+            }
         }
-        let onlineCount = nodes.filter(\.isOnline).count
-        if onlineCount == 0 {
-            return ("FLEET OFFLINE", false)
-        }
-        return ("FLEET HEALTHY", true)
+        let active = counts.filter { $0.count > 0 }
+        guard !active.isEmpty else { return FleetBanner(label: "FLEET HEALTHY", level: .healthy) }
+        return FleetBanner(
+            label: "FLEET: " + active.map { "\($0.count) \($0.name)" }.joined(separator: " · "),
+            level: counts[0].count > 0 ? .critical : .attention
+        )
+    }
+}
+
+public struct FleetBanner: Equatable, Sendable {
+    public enum Level: Equatable, Sendable {
+        case healthy
+        case attention
+        case critical
+    }
+
+    public let label: String
+    public let level: Level
+}
+
+/// One thing the evaluator checks, for display. Keep the limits in step with evaluateFleetAlerts.
+public struct HealthCheck: Identifiable, Equatable, Sendable {
+    /// Prefix of the alert ids this check raises.
+    public let id: String
+    public let name: String
+    public let rule: String
+
+    public static let all: [HealthCheck] = [
+        HealthCheck(id: "offline", name: "Reachability", rule: "Watch when a Mac is unreachable, warning when it holds roles"),
+        HealthCheck(id: "swap", name: "Swap", rule: "Watch from 0.15 GB used, critical from 1.5 GB"),
+        HealthCheck(id: "ram", name: "Memory", rule: "Warning from 88% used, critical from 94%"),
+        HealthCheck(id: "thermal", name: "Thermal", rule: "Warning at serious, critical at critical"),
+        HealthCheck(id: "disk", name: "Storage", rule: "Warning from 90% full, critical from 96%")
+    ]
+
+    public func alerts(in alerts: [FleetAlert]) -> [FleetAlert] {
+        alerts.filter { $0.id.hasPrefix(id + ":") }
     }
 }

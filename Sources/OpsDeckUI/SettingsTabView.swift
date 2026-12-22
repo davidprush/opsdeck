@@ -80,21 +80,40 @@ public struct SettingsTabView: View {
         .deckPanel(p, padding: m.isTight ? 10 : m.s(14))
     }
 
+    private static let discoveryTips = [
+        "Connect both Macs to the same network, or join them with a Thunderbolt or Ethernet cable.",
+        "Allow OpsDeck under System Settings, Privacy & Security, Local Network.",
+        "Enter the other Mac's hostname or IP address in + Add Mac."
+    ]
+
     @ViewBuilder
     private func discoveredArea(m: DeckMetrics, p: OpsDeckPalette) -> some View {
         if vm.discoveredPeers.isEmpty {
-            VStack(spacing: m.s(6)) {
-                Text("Listening for nearby Macs")
-                    .font(.system(size: m.f(13.5, floor: 11), weight: .semibold))
-                    .foregroundStyle(p.textPrimary)
-                Text("Macs running OpsDeck on Thunderbolt, Ethernet or Wi-Fi appear here. You can also enter a hostname or IP address in + Add Mac.")
-                    .font(.system(size: m.f(12, floor: 10)))
-                    .foregroundStyle(p.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.8)
-                    .frame(maxWidth: m.s(460))
+            HStack(alignment: .top, spacing: m.s(14)) {
+                VStack(alignment: .leading, spacing: m.s(5)) {
+                    Text("Listening for nearby Macs")
+                        .font(.system(size: m.f(14, floor: 11.5), weight: .semibold))
+                        .foregroundStyle(p.textPrimary)
+                    Text("Macs with OpsDeck open appear here on their own.")
+                        .font(.system(size: m.f(12, floor: 10)))
+                        .foregroundStyle(p.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(width: m.s(170), alignment: .leading)
+                .frame(maxHeight: .infinity)
+                VStack(alignment: .leading, spacing: 0) {
+                    DeckSectionLabel(text: "MAC NOT LISTED?", color: p.textSecondary, size: m.f(10))
+                    ForEach(Self.discoveryTips, id: \.self) { tip in
+                        Text(tip)
+                            .font(.system(size: m.f(12.5, floor: 10)))
+                            .foregroundStyle(p.textDetail)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                            .overlay(alignment: .top) { p.border.frame(height: 1) }
+                    }
+                }
             }
-            .padding(m.s(10))
+            .padding(m.s(12))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .deckInset(p)
         } else {

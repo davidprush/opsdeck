@@ -153,20 +153,23 @@ public struct OpsDeckRootView: View {
     @ViewBuilder
     private func statusStrip(p: OpsDeckPalette, compact: Bool) -> some View {
         let banner = vm.fleetBanner
+        let bannerColor = banner.level == .healthy ? p.green : (banner.level == .critical ? p.red : p.amber)
         HStack(spacing: compact ? 6 : 8) {
             // Fleet Health Pill
             HStack(spacing: 5) {
                 Circle()
-                    .fill(banner.isHealthy ? p.green : p.amber)
+                    .fill(bannerColor)
                     .frame(width: 6, height: 6)
                 Text(banner.label)
+                    .lineLimit(1)
+                    .fixedSize()
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(banner.isHealthy ? p.green : p.amber)
+                    .foregroundStyle(bannerColor)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background((banner.isHealthy ? p.green : p.amber).opacity(0.12))
-            .overlay(Capsule().stroke((banner.isHealthy ? p.green : p.amber).opacity(0.55), lineWidth: 1))
+            .background(bannerColor.opacity(0.12))
+            .overlay(Capsule().stroke(bannerColor.opacity(0.55), lineWidth: 1))
             .clipShape(Capsule())
 
             // Roles count pill

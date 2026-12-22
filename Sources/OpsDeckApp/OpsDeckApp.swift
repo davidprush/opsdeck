@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import OpsDeckCore
+import OpsDeckAssistant
 import OpsDeckUI
 
 @MainActor
@@ -51,12 +52,26 @@ final class OpsDeckAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        vm?.stopTimers()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
 }
 
 @main
+enum OpsDeckMain {
+    static func main() {
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: WorkerTextRuntime.argument), idx + 1 < args.count {
+            WorkerTextRuntime.runWorker(modelDirectory: args[idx + 1])
+        }
+        OpsDeckApp.main()
+    }
+}
+
 struct OpsDeckApp: App {
     @NSApplicationDelegateAdaptor(OpsDeckAppDelegate.self) var appDelegate
     @State private var vm: OpsDeckViewModel
@@ -103,12 +118,19 @@ struct OpsDeckApp: App {
             port = p
         }
 
+        // Optional diagnostics: one JSON line for each Assistant generation.
+        var assistantLog: URL? = nil
+        if let idx = args.firstIndex(of: "--assistant-log"), idx + 1 < args.count {
+            assistantLog = URL(fileURLWithPath: args[idx + 1])
+        }
+
         let model = OpsDeckViewModel(
             useFixture: useFixture,
             initialTab: initialTab,
             initialTheme: initialTheme,
             stateDirectory: stateDir,
-            preferredPort: port
+            preferredPort: port,
+            assistant: AdvisoryCoordinator(isEnabled: snapPath == nil, logURL: assistantLog)
         )
         if args.contains("--theme") {
             model.themeMode = initialTheme // an explicit launch option wins over the saved theme

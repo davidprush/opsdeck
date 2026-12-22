@@ -25,7 +25,6 @@ public final class OpsDeckViewModel {
     public var alerts: [FleetAlert] = []
     public var acknowledgedAlertIDs: Set<String> = []
     public var hiveDeckStatus: HiveDeckSwarmStatus = .unavailable
-    public var advisory: AssistantAdvisoryReport?
     public var discoveredPeers: [DiscoveredPeer] = []
     public var lastCheckAt: Date = Date()
 
@@ -53,7 +52,7 @@ public final class OpsDeckViewModel {
 
     private let persistence: FleetPersistenceStore
     private let telemetryCollector = UserlandTelemetryCollector()
-    private let assistantEngine = OpsDeckAssistantEngine()
+    public let assistant: AdvisoryCoordinator
     private var linkService: OpsDeckLinkService?
     private var probeTask: Task<Void, Never>?
     private var activityToken: NSObjectProtocol?
@@ -88,8 +87,12 @@ public final class OpsDeckViewModel {
         return found.sorted { $0.priority < $1.priority }
     }
 
-    public var fleetBanner: (label: String, isHealthy: Bool) {
-        HealthEvaluator.overallFleetBanner(nodes: nodes, alerts: alerts)
+    public var advisory: AssistantAdvisoryReport? {
+        assistant.report
+    }
+
+    public var fleetBanner: FleetBanner {
+        HealthEvaluator.overallFleetBanner(nodes: nodes, rolePlan: rolePlan, alerts: alerts)
     }
 
     public init(
@@ -97,8 +100,10 @@ public final class OpsDeckViewModel {
         initialTab: OpsDeckTab = .fleet,
         initialTheme: OpsDeckThemeMode = .slate,
         stateDirectory: URL? = nil,
-        preferredPort: UInt16 = OpsDeckConstants.defaultPort
+        preferredPort: UInt16 = OpsDeckConstants.defaultPort,
+        assistant: AdvisoryCoordinator = AdvisoryCoordinator()
     ) {
+        self.assistant = assistant
         self.isFixtureMode = useFixture
         self.activeTab = initialTab
         self.themeMode = initialTheme
@@ -356,6 +361,7 @@ public final class OpsDeckViewModel {
     public func stopTimers() {
         probeTask?.cancel()
         probeTask = nil
+        assistant.stop()
         linkService?.stop()
         if let token = activityToken {
             ProcessInfo.processInfo.endActivity(token)
@@ -418,11 +424,11 @@ public final class OpsDeckViewModel {
             rolePlan: rolePlan,
             acknowledgedIDs: acknowledgedAlertIDs
         )
-        self.advisory = assistantEngine.generateAdvisory(
-            nodes: nodes,
-            rolePlan: rolePlan,
-            alerts: alerts
-        )
+        assistant.update(nodes: nodes, rolePlan: rolePlan, alerts: alerts)
+    }
+
+    public func refreshAdvisory() {
+        assistant.update(nodes: nodes, rolePlan: rolePlan, alerts: alerts, refresh: true)
     }
 
     // MARK: - Role Plan Actions (All confirmed with [y/n] & Undoable)

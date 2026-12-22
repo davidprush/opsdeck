@@ -1,15 +1,13 @@
 import Foundation
 import Metal
-import MLX
-import MLXLLM
-import MLXLMCommon
 import OpsDeckCore
 import OpsDeckRoles
 import OpsDeckHealth
 
-public enum AssistantRuntimeMode: String, Sendable {
-    case mlxLocalModel = "On-device MLX"
-    case deterministicFallback = "Deterministic fallback (no local MLX model)"
+/// What actually wrote a piece of Assistant text.
+public enum AssistantTextSource: String, Codable, Sendable {
+    case mlx
+    case rules
 }
 
 public struct RolePlacementHint: Equatable, Identifiable, Sendable {
@@ -17,41 +15,64 @@ public struct RolePlacementHint: Equatable, Identifiable, Sendable {
     public let headline: String
     public let rationale: String
     public let suggestedAction: RolePlanAction?
+    public let source: AssistantTextSource
 
-    public init(id: String = UUID().uuidString, headline: String, rationale: String, suggestedAction: RolePlanAction?) {
+    public init(
+        id: String = UUID().uuidString,
+        headline: String,
+        rationale: String,
+        suggestedAction: RolePlanAction?,
+        source: AssistantTextSource = .rules
+    ) {
         self.id = id
         self.headline = headline
         self.rationale = rationale
         self.suggestedAction = suggestedAction
+        self.source = source
+    }
+
+    /// The model writes a complete sentence. Rule text is a headline plus its reason.
+    public var sentence: String {
+        source == .mlx ? rationale : "\(headline). \(rationale)"
     }
 }
 
+public struct AssistantGenerationStats: Equatable, Sendable {
+    public let modelName: String
+    public let tokenCount: Int
+    public let seconds: Double
+
+    public var tokensPerSecond: Double { seconds > 0 ? Double(tokenCount) / seconds : 0 }
+}
+
 public struct AssistantAdvisoryReport: Equatable, Sendable {
-    public let runtimeMode: AssistantRuntimeMode
     public let metalDeviceName: String?
-    public let cachedModelPath: String?
     public let hints: [RolePlacementHint]
     public let healthSummary: String
-    public let footerNote: String
+    public let summarySource: AssistantTextSource
+    /// Present only when a model wrote at least one piece of this report.
+    public let generation: AssistantGenerationStats?
     public let generatedAt: Date
 
     public init(
-        runtimeMode: AssistantRuntimeMode,
         metalDeviceName: String?,
-        cachedModelPath: String?,
         hints: [RolePlacementHint],
         healthSummary: String,
-        footerNote: String,
+        summarySource: AssistantTextSource = .rules,
+        generation: AssistantGenerationStats? = nil,
         generatedAt: Date = Date()
     ) {
-        self.runtimeMode = runtimeMode
         self.metalDeviceName = metalDeviceName
-        self.cachedModelPath = cachedModelPath
         self.hints = hints
         self.healthSummary = healthSummary
-        self.footerNote = footerNote
+        self.summarySource = summarySource
+        self.generation = generation
         self.generatedAt = generatedAt
     }
+
+    private var sources: Set<AssistantTextSource> { Set(hints.map(\.source) + [summarySource]) }
+    public var isAllMLX: Bool { sources == [.mlx] }
+    public var isMixed: Bool { sources.count == 2 }
 }
 
 public final class OpsDeckAssistantEngine: @unchecked Sendable {
@@ -61,36 +82,12 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
         MTLCreateSystemDefaultDevice()?.name
     }
 
-    public func detectCachedMLXModel() -> String? {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
-        let roots = [
-            home.appendingPathComponent(".cache/huggingface/hub"),
-            home.appendingPathComponent("Library/Caches/models")
-        ]
-        for root in roots {
-            guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
-                continue
-            }
-            for item in items where item.lastPathComponent.lowercased().contains("mlx") {
-                return item.lastPathComponent
-            }
-        }
-        return nil
-    }
-
-    /// Generates advisory-only role placement hints and a fleet health summary. Never mutates state.
+    /// Builds the placement plan and its built-in wording. Advisory only: it never changes state.
     public func generateAdvisory(
         nodes: [FleetNode],
         rolePlan: RolePlanSnapshot,
         alerts: [FleetAlert]
     ) -> AssistantAdvisoryReport {
-        // Touch MLX memory stats safely (pure userland, non-blocking) so mlx-swift runtime stays wired.
-        _ = Memory.cacheLimit
-        let metalName = detectMetalDevice()
-        let cachedModel = detectCachedMLXModel()
-        let mode: AssistantRuntimeMode = cachedModel != nil ? .mlxLocalModel : .deterministicFallback
-
         let onlineNodes = nodes.filter(\.isOnline)
         let offlineNodes = nodes.filter { !$0.isOnline }
         let heldItems = rolePlan.heldRoles(in: nodes)
@@ -171,23 +168,69 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
             bestTarget: bestOnlineCandidate(from: onlineNodes, rolePlan: rolePlan)
         )
 
-        let footer: String
-        if let cachedModel {
-            footer = "On-device MLX (\(cachedModel)) · suggests only, never acts"
-        } else {
-            footer = "Deterministic fallback (no local MLX model cached) · suggests only, never acts"
-        }
-
-        return AssistantAdvisoryReport(
-            runtimeMode: mode,
-            metalDeviceName: metalName,
-            cachedModelPath: cachedModel,
-            hints: hints,
-            healthSummary: summary,
-            footerNote: footer,
-            generatedAt: Date()
-        )
+        return AssistantAdvisoryReport(metalDeviceName: detectMetalDevice(), hints: hints, healthSummary: summary)
     }
+
+    /// Rewrites a rules report with text generated on device. Text that fails its fact check keeps the
+    /// built-in wording. Throws when the model cannot run or none of its text is usable.
+    public func writeWithModel(
+        _ model: LocalMLXModel,
+        report: AssistantAdvisoryReport,
+        nodes: [FleetNode],
+        rolePlan: RolePlanSnapshot,
+        runtime: any AssistantTextRuntime
+    ) async throws -> AssistantAdvisoryReport {
+        let hintPrompts = report.hints.prefix(AdvisoryPrompts.maximumHints).map {
+            AdvisoryPrompts.hint($0, nodes: nodes, rolePlan: rolePlan)
+        }
+        let summaryPrompts = AdvisoryPrompts.summary(nodes: nodes, rolePlan: rolePlan)
+
+        return try await runtime.withModel(model) { write in
+            var tokens = 0
+            var seconds = 0.0
+            var lastProblem = "no text"
+
+            func sentence(_ item: AdvisoryPrompt) async throws -> String? {
+                for attempt in 0..<Self.maximumAttempts {
+                    let result = try await write(item.prompt, UInt64(attempt))
+                    tokens += result.tokenCount
+                    seconds += result.seconds
+                    let text = AdvisoryPrompt.clean(result.text)
+                    guard let problem = item.check(text) else { return text }
+                    lastProblem = problem
+                }
+                return nil
+            }
+
+            var hints = report.hints
+            for (index, prompt) in hintPrompts.enumerated() {
+                guard let prompt, let text = try await sentence(prompt) else { continue }
+                let hint = hints[index]
+                hints[index] = RolePlacementHint(
+                    id: hint.id, headline: hint.headline, rationale: text, suggestedAction: hint.suggestedAction, source: .mlx
+                )
+            }
+
+            var summary: [String] = []
+            for prompt in summaryPrompts {
+                guard let text = try await sentence(prompt) else { break }
+                summary.append(text)
+            }
+            let summaryIsComplete = summary.count == summaryPrompts.count
+            guard summaryIsComplete || hints.contains(where: { $0.source == .mlx }) else {
+                throw AssistantGenerationError.ungroundedText(lastProblem)
+            }
+            return AssistantAdvisoryReport(
+                metalDeviceName: report.metalDeviceName,
+                hints: hints,
+                healthSummary: summaryIsComplete ? summary.joined(separator: " ") : report.healthSummary,
+                summarySource: summaryIsComplete ? .mlx : .rules,
+                generation: AssistantGenerationStats(modelName: model.name, tokenCount: tokens, seconds: seconds)
+            )
+        }
+    }
+
+    private static let maximumAttempts = 4
 
     private func bestOnlineCandidate(from onlineNodes: [FleetNode], rolePlan: RolePlanSnapshot) -> FleetNode? {
         guard !onlineNodes.isEmpty else { return nil }

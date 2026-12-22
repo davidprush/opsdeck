@@ -70,7 +70,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "OpsDeckApp",
-            dependencies: ["OpsDeckCore", "OpsDeckUI"]
+            dependencies: ["OpsDeckCore", "OpsDeckAssistant", "OpsDeckUI"]
         ),
         .testTarget(
             name: "OpsDeckTests",

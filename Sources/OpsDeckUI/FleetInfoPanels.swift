@@ -183,7 +183,7 @@ struct AssistantPanel: View {
             if let hint = report?.hints.first {
                 DeckSectionLabel(text: "ROLE-PLACEMENT HINT", color: p.textSecondary, size: m.f(10))
                 VStack(alignment: .leading, spacing: m.s(7)) {
-                    Text("\(hint.headline). \(hint.rationale)")
+                    Text(hint.sentence)
                         .font(.system(size: m.f(12.5, floor: 10.5), weight: .medium))
                         .foregroundStyle(p.textPrimary)
                         .minimumScaleFactor(0.8)
@@ -208,7 +208,7 @@ struct AssistantPanel: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .deckInset(p)
             }
-            Text(footer(report))
+            Text(vm.assistant.shortFooter)
                 .font(.system(size: m.f(10), design: .monospaced))
                 .foregroundStyle(p.purple)
                 .lineLimit(2)
@@ -216,13 +216,6 @@ struct AssistantPanel: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .deckPanel(p, padding: padding)
-    }
-
-    /// Short form for the panel. The ASSISTANT tab names the cached model in full.
-    private func footer(_ report: AssistantAdvisoryReport?) -> String {
-        report?.runtimeMode == .deterministicFallback
-            ? "On-device fallback · suggests only, never acts"
-            : "On-device MLX · suggests only, never acts"
     }
 }
 

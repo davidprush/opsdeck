@@ -170,7 +170,9 @@ struct PlanRoleMoveSheet: View {
 
     var body: some View {
         let p = vm.palette
-        let nodeRoles = vm.rolePlan.roles(on: sourceNode.id)
+        let nodeRoles = sourceNode.isOnline
+            ? vm.rolePlan.roles(on: sourceNode.id)
+            : vm.rolePlan.heldOnlyOffline(on: sourceNode.id, in: vm.nodes)
         let targetNodes = vm.nodes.filter { $0.id != sourceNode.id && $0.isOnline }
 
         VStack(alignment: .leading, spacing: 12) {
@@ -179,7 +181,7 @@ struct PlanRoleMoveSheet: View {
                 .foregroundStyle(sourceNode.isOnline ? p.blue : p.amber)
 
             if nodeRoles.isEmpty {
-                Text("No roles are currently assigned to \(sourceNode.effectiveName).")
+                Text(sourceNode.isOnline ? "No roles are currently assigned to \(sourceNode.effectiveName)." : "\(sourceNode.effectiveName) holds no roles.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(p.textSecondary)
             } else if targetNodes.isEmpty {

@@ -55,27 +55,23 @@ public struct NodeHealthSummary: Equatable, Identifiable, Sendable {
     public let nodeName: String
     public let level: NodeHealthLevel
     public let statusDetail: String
-    public let heldRoleCount: Int
 
-    public init(nodeID: String, nodeName: String, level: NodeHealthLevel, statusDetail: String, heldRoleCount: Int = 0) {
+    public init(nodeID: String, nodeName: String, level: NodeHealthLevel, statusDetail: String) {
         self.nodeID = nodeID
         self.nodeName = nodeName
         self.level = level
         self.statusDetail = statusDetail
-        self.heldRoleCount = heldRoleCount
     }
 }
 
 public enum HealthEvaluator {
     public static func evaluateNode(_ node: FleetNode, rolePlan: RolePlanSnapshot) -> NodeHealthSummary {
         if !node.isOnline {
-            let held = rolePlan.roles(on: node.id).count
             return NodeHealthSummary(
                 nodeID: node.id,
                 nodeName: node.effectiveName,
                 level: .unavailable,
-                statusDetail: node.lastSeenLabel(),
-                heldRoleCount: held
+                statusDetail: node.lastSeenLabel()
             )
         }
         let t = node.telemetry
@@ -111,7 +107,7 @@ public enum HealthEvaluator {
         var alerts: [FleetAlert] = []
         for node in nodes {
             if !node.isOnline {
-                let held = rolePlan.roles(on: node.id)
+                let held = rolePlan.heldOnlyOffline(on: node.id, in: nodes)
                 let id = "offline:\(node.id)"
                 let roleNote = held.isEmpty ? "no roles held" : "\(held.count) \(held.count == 1 ? "role" : "roles") held"
                 alerts.append(FleetAlert(
@@ -120,9 +116,7 @@ public enum HealthEvaluator {
                     nodeID: node.id,
                     nodeName: node.effectiveName,
                     title: "\(node.effectiveName) unreachable · \(roleNote)",
-                    detail: held.isEmpty
-                        ? "Last seen \(node.lastSeenLabel()). App remains usable."
-                        : "Last seen \(node.lastSeenLabel()). Held roles (\(held.map(\.name).joined(separator: ", "))) can be planned onto an online Mac.",
+                    detail: "Last seen \(node.lastSeenLabel()). \(rolePlan.offlineRolesNote(on: node.id, in: nodes) ?? "App remains usable.")",
                     acknowledged: acknowledgedIDs.contains(id),
                     timestamp: node.lastSeen
                 ))
@@ -238,7 +232,7 @@ public struct HealthCheck: Identifiable, Equatable, Sendable {
     public let rule: String
 
     public static let all: [HealthCheck] = [
-        HealthCheck(id: "offline", name: "Reachability", rule: "Watch when a Mac is unreachable, warning when it holds roles"),
+        HealthCheck(id: "offline", name: "Reachability", rule: "Watch when a Mac is unreachable, warning when only it has a role"),
         HealthCheck(id: "swap", name: "Swap", rule: "Watch from 0.15 GB used, critical from 1.5 GB"),
         HealthCheck(id: "ram", name: "Memory", rule: "Warning from 88% used, critical from 94%"),
         HealthCheck(id: "thermal", name: "Thermal", rule: "Warning at serious, critical at critical"),

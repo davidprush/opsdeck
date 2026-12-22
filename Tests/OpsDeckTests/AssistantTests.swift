@@ -185,7 +185,6 @@ struct AssistantTests {
         defer { try? FileManager.default.removeItem(at: state) }
         await settle(coordinator)
         guard let report = vm.advisory else { Issue.record("no report"); return }
-        #expect(vm.heldRoles.count == 2)
         #expect(vm.rolePlan.heldOnlyOffline(in: vm.nodes).isEmpty)
         #expect(report.generation == nil)
         expectNoDemoMoves(report)
@@ -222,6 +221,48 @@ struct AssistantTests {
         let check = AdvisoryPrompts.summary(nodes: nodes, rolePlan: copies)[1].check
         #expect(check("MacBook Air is unavailable, but its roles Library host and App host are also on an online Mac.") == nil)
         #expect(check("MacBook Air is unavailable, and its roles Library host and App host are held and can be planned onto Mac Studio.") != nil)
+    }
+
+    @Test("The demo fleet has no held roles outside the Assistant")
+    @MainActor
+    func testDemoFleetHeldRolesOutsideAssistant() throws {
+        let (vm, state) = demoFleet(AdvisoryCoordinator(isEnabled: false))
+        defer { try? FileManager.default.removeItem(at: state) }
+        let air = try #require(vm.nodes.first { !$0.isOnline })
+        #expect(vm.rolePlan.roles(on: air.id).map(\.name) == ["Library host", "App host"])
+        #expect(vm.heldRoles.count == 0) // status strip, role board and events
+        #expect(vm.rolePlan.heldOnlyOffline(on: air.id, in: vm.nodes).isEmpty) // fleet card and Health tab
+        #expect(vm.rolePlan.offlineRolesNote(on: air.id, in: vm.nodes) == "Also on an online Mac: Library host, App host.")
+
+        let alert = try #require(vm.alerts.first { $0.nodeID == air.id })
+        #expect(alert.title == "MacBook Air unreachable · no roles held")
+        #expect(alert.severity == .watch)
+        let text = (vm.alerts.flatMap { [$0.title, $0.detail] } + vm.events.map(\.message)).joined(separator: "\n").lowercased()
+        for phrase in ["can be planned", "ready to plan", "elsewhere", "held roles ("] { #expect(!text.contains(phrase)) }
+        #expect(vm.fleetBanner.label == "FLEET: 1 WATCH · 1 UNAVAILABLE")
+    }
+
+    @Test("A role only on an unavailable Mac is still held outside the Assistant")
+    @MainActor
+    func testTrulyHeldRoleOutsideAssistant() throws {
+        let (vm, state) = demoFleet(AdvisoryCoordinator(isEnabled: false))
+        defer { try? FileManager.default.removeItem(at: state) }
+        let air = try #require(vm.nodes.first { !$0.isOnline })
+        // Take App host off the online Mac. Library host stays shared.
+        vm.rolePlan.assignments["role-apphost"] = [air.id]
+        #expect(vm.heldRoles.map(\.role.name) == ["App host"])
+        #expect(vm.heldRolesEvent == "1 held role ready to plan")
+        #expect(vm.rolePlan.heldOnlyOffline(on: air.id, in: vm.nodes).map(\.name) == ["App host"])
+
+        let alert = try #require(HealthEvaluator.evaluateFleetAlerts(nodes: vm.nodes, rolePlan: vm.rolePlan).first { $0.nodeID == air.id })
+        #expect(alert.title == "MacBook Air unreachable · 1 role held")
+        #expect(alert.severity == .warning)
+        #expect(alert.detail.hasSuffix("Held role (App host) can be planned onto an online Mac. Also on an online Mac: Library host."))
+
+        vm.rolePlan.assignments["role-library"] = [air.id]
+        #expect(vm.heldRoles.count == 2)
+        #expect(vm.heldRolesEvent == "2 held roles ready to plan")
+        #expect(vm.rolePlan.offlineRolesNote(on: air.id, in: vm.nodes) == "Held roles (Library host, App host) can be planned onto an online Mac.")
     }
 
     @Test("A cached MLX model describes the demo fleet without proposing a move",

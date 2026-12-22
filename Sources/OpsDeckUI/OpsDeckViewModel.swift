@@ -65,8 +65,13 @@ public final class OpsDeckViewModel {
         nodes.filter(\.isOnline).count
     }
 
+    /// Roles that only an unavailable Mac has. The Assistant uses the same rule.
     public var heldRoles: [HeldRoleItem] {
-        rolePlan.heldRoles(in: nodes)
+        rolePlan.heldOnlyOffline(in: nodes)
+    }
+
+    var heldRolesEvent: String {
+        heldRoles.isEmpty ? "No held roles to plan" : "\(heldRoles.count) held \(heldRoles.count == 1 ? "role" : "roles") ready to plan"
     }
 
     public var canUndo: Bool {
@@ -350,7 +355,7 @@ public final class OpsDeckViewModel {
 
         self.events = [
             FleetEvent(timestamp: now.addingTimeInterval(-12 * 60), message: "MacBook Air unavailable · greyed", tone: .warning),
-            FleetEvent(timestamp: now.addingTimeInterval(-11 * 60), message: "2 held roles ready to plan", tone: .info),
+            FleetEvent(timestamp: now.addingTimeInterval(-11 * 60), message: heldRolesEvent, tone: .info),
             FleetEvent(timestamp: now.addingTimeInterval(-3600), message: "App host planned on MacBook Pro", tone: .success),
             FleetEvent(timestamp: now.addingTimeInterval(-3 * 3600), message: "MacBook Air linked · 6-digit code", tone: .success),
             FleetEvent(timestamp: now.addingTimeInterval(-86400), message: "MacBook Pro linked · fleet of 3", tone: .success),

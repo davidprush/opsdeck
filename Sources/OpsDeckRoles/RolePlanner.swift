@@ -21,7 +21,8 @@ public struct RolePlanSnapshot: Codable, Equatable, Sendable {
         assignments[roleID] ?? []
     }
 
-    public func heldRoles(in nodes: [FleetNode]) -> [HeldRoleItem] {
+    /// Every role on an unavailable Mac, also when an online Mac has it. Views use heldOnlyOffline instead.
+    func heldRoles(in nodes: [FleetNode]) -> [HeldRoleItem] {
         let offlineByID = Dictionary(uniqueKeysWithValues: nodes.filter { !$0.isOnline }.map { ($0.id, $0) })
         var items: [HeldRoleItem] = []
         for role in roles {
@@ -38,6 +39,25 @@ public struct RolePlanSnapshot: Codable, Equatable, Sendable {
     public func heldOnlyOffline(in nodes: [FleetNode]) -> [HeldRoleItem] {
         let onlineIDs = Set(nodes.filter(\.isOnline).map(\.id))
         return heldRoles(in: nodes).filter { onlineIDs.isDisjoint(with: nodeIDs(for: $0.role.id)) }
+    }
+
+    /// The roles that heldOnlyOffline(in:) reports for one Mac.
+    public func heldOnlyOffline(on nodeID: String, in nodes: [FleetNode]) -> [FleetRole] {
+        heldOnlyOffline(in: nodes).filter { $0.offlineNodeID == nodeID }.map(\.role)
+    }
+
+    /// Describes the roles of an unavailable Mac. Nil when it has none.
+    public func offlineRolesNote(on nodeID: String, in nodes: [FleetNode]) -> String? {
+        let held = heldOnlyOffline(on: nodeID, in: nodes)
+        let shared = roles(on: nodeID).filter { !held.contains($0) }
+        var parts: [String] = []
+        if !held.isEmpty {
+            parts.append("Held \(held.count == 1 ? "role" : "roles") (\(held.map(\.name).joined(separator: ", "))) can be planned onto an online Mac.")
+        }
+        if !shared.isEmpty {
+            parts.append("Also on an online Mac: \(shared.map(\.name).joined(separator: ", ")).")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 

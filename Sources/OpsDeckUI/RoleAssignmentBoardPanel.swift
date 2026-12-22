@@ -67,11 +67,17 @@ struct RoleAssignmentBoardPanel: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    private func heldItem(_ roleID: String) -> HeldRoleItem? {
+        vm.heldRoles.first { $0.role.id == roleID }
+    }
+
     private func planDrop(roleID: String, on node: FleetNode) -> Bool {
         let current = vm.rolePlan.nodeIDs(for: roleID)
-        if let existing = current.first, existing != node.id {
-            let fromOffline = vm.nodes.first(where: { $0.id == existing })?.isOnline == false
-            vm.requestRoleAction(fromOffline
+        let held = heldItem(roleID)
+        // A role that an online Mac also has moves from that Mac, not from the unavailable one.
+        let online = current.first { id in vm.nodes.contains { $0.id == id && $0.isOnline } }
+        if let existing = held?.offlineNodeID ?? online ?? current.first, existing != node.id {
+            vm.requestRoleAction(held != nil
                 ? .moveHeld(roleID: roleID, fromOfflineNodeID: existing, toOnlineNodeID: node.id)
                 : .move(roleID: roleID, fromNodeID: existing, toNodeID: node.id))
         } else if !current.contains(node.id) {
@@ -100,6 +106,7 @@ struct RoleAssignmentBoardPanel: View {
 
     private func row(_ role: FleetRole, p: OpsDeckPalette) -> some View {
         let assigned = vm.rolePlan.nodeIDs(for: role.id)
+        let isHeld = heldItem(role.id) != nil
         return HStack(spacing: 3) {
             HStack(spacing: m.s(6)) {
                 Text(role.roleClass.glyph)
@@ -118,7 +125,7 @@ struct RoleAssignmentBoardPanel: View {
                 Button {
                     toggle(role: role, node: node, assigned: assigned)
                 } label: {
-                    marker(isAssigned: assigned.contains(node.id), online: node.isOnline, p: p)
+                    marker(isAssigned: assigned.contains(node.id), online: node.isOnline, isHeld: isHeld, p: p)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }
@@ -133,34 +140,47 @@ struct RoleAssignmentBoardPanel: View {
     private func toggle(role: FleetRole, node: FleetNode, assigned: [String]) {
         if assigned.contains(node.id) {
             vm.requestRoleAction(.unassign(roleID: role.id, fromNodeID: node.id))
-        } else if let holder = assigned.first(where: { id in vm.nodes.first(where: { $0.id == id })?.isOnline == false }) {
-            vm.requestRoleAction(.moveHeld(roleID: role.id, fromOfflineNodeID: holder, toOnlineNodeID: node.id))
+        } else if let held = heldItem(role.id) {
+            vm.requestRoleAction(.moveHeld(roleID: role.id, fromOfflineNodeID: held.offlineNodeID, toOnlineNodeID: node.id))
         } else {
             vm.requestRoleAction(.assign(roleID: role.id, toNodeID: node.id))
         }
     }
 
     @ViewBuilder
-    private func marker(isAssigned: Bool, online: Bool, p: OpsDeckPalette) -> some View {
+    private func marker(isAssigned: Bool, online: Bool, isHeld: Bool, p: OpsDeckPalette) -> some View {
         let size = m.s(11)
         if isAssigned && online {
             Circle().fill(p.green).frame(width: size, height: size)
         } else if isAssigned {
-            Circle().stroke(p.amber, lineWidth: 1.8).frame(width: size, height: size)
+            Circle().stroke(isHeld ? p.amber : p.textSecondary, lineWidth: 1.8).frame(width: size, height: size)
         } else {
             Circle().fill(p.border).frame(width: 4, height: 4)
         }
     }
 
+    /// Lists only the ring colours that the matrix shows.
     private func legend(p: OpsDeckPalette) -> some View {
-        HStack(spacing: m.s(12)) {
+        let hasHeld = !vm.heldRoles.isEmpty
+        let hasShared = vm.nodes.contains { node in
+            !node.isOnline && vm.rolePlan.roles(on: node.id).contains { heldItem($0.id) == nil }
+        }
+        return HStack(spacing: m.s(12)) {
             HStack(spacing: 4) {
                 Circle().fill(p.green).frame(width: 7, height: 7)
                 Text("assigned").foregroundStyle(p.green)
             }
-            HStack(spacing: 4) {
-                Circle().stroke(p.amber, lineWidth: 1.4).frame(width: 7, height: 7)
-                Text("held by unavailable Mac").foregroundStyle(p.amber)
+            if hasHeld {
+                HStack(spacing: 4) {
+                    Circle().stroke(p.amber, lineWidth: 1.4).frame(width: 7, height: 7)
+                    Text(hasShared ? "held" : "held by unavailable Mac").foregroundStyle(p.amber)
+                }
+            }
+            if hasShared {
+                HStack(spacing: 4) {
+                    Circle().stroke(p.textSecondary, lineWidth: 1.4).frame(width: 7, height: 7)
+                    Text("also on unavailable Mac").foregroundStyle(p.textSecondary)
+                }
             }
         }
         .font(.system(size: m.f(10), design: .monospaced))

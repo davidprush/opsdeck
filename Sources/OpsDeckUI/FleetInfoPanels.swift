@@ -123,7 +123,7 @@ struct HealthAndAlertsPanel: View {
                                 Text(alert.detail)
                                     .font(.system(size: m.f(10.2)))
                                     .foregroundStyle(p.textSecondary)
-                                    .lineLimit(2)
+                                    .lineLimit(3)
                                     .minimumScaleFactor(0.8)
                             }
                         }

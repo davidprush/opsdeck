@@ -109,7 +109,7 @@ struct HealthNodeCard: View {
 
     @ViewBuilder
     private func offlineTiles(_ p: OpsDeckPalette) -> some View {
-        let held = vm.rolePlan.roles(on: node.id).count
+        let held = vm.rolePlan.heldOnlyOffline(on: node.id, in: vm.nodes).count
         tile("LAST SEEN", node.lastSeenLabel(), ratio: nil, color: p.blue, p: p)
         tile("LAST LINK", node.linkType.badgeLabel, ratio: nil, color: p.blue, p: p)
         tile("MEMORY", "\(Int(node.memoryTotalGB.rounded())) GB", ratio: nil, color: p.blue, p: p)
@@ -144,7 +144,7 @@ struct HealthNodeCard: View {
 
     private func footer(_ p: OpsDeckPalette) -> some View {
         let alerts = vm.alerts.filter { $0.nodeID == node.id }
-        let held = vm.rolePlan.roles(on: node.id).map(\.name)
+        let held = vm.rolePlan.heldOnlyOffline(on: node.id, in: vm.nodes)
         return HStack(spacing: m.s(10)) {
             if node.isOnline {
                 Text("\(node.linkDetail.isEmpty ? node.linkType.badgeLabel : node.linkDetail) · \(node.telemetry.uptimeFormatted)")
@@ -153,8 +153,8 @@ struct HealthNodeCard: View {
                 Text(alerts.isEmpty ? "No alerts" : alerts.map(\.title).joined(separator: ", "))
                     .foregroundStyle(alerts.isEmpty ? p.textSecondary : p.amber)
             } else {
-                Text(held.isEmpty ? "No roles held. OpsDeck keeps working while this Mac is away."
-                                  : "\(held.joined(separator: ", ")) can be planned onto an online Mac.")
+                Text((held.isEmpty ? "No roles held. " : "")
+                    + (vm.rolePlan.offlineRolesNote(on: node.id, in: vm.nodes) ?? "OpsDeck keeps working while this Mac is away."))
                     .foregroundStyle(held.isEmpty ? p.textSecondary : p.amber)
                 Spacer(minLength: 0)
             }

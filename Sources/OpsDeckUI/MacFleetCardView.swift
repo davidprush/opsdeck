@@ -15,6 +15,7 @@ struct MacFleetCardView: View {
         let p = vm.palette
         let online = node.isOnline
         let roles = vm.rolePlan.roles(on: node.id)
+        let held = vm.rolePlan.heldOnlyOffline(on: node.id, in: vm.nodes)
         let stroke = node.isLocal ? p.blue.opacity(0.9) : (online ? p.border : p.border.opacity(0.7))
 
         VStack(alignment: .leading, spacing: m.isTight ? 5 : m.s(8)) {
@@ -22,13 +23,13 @@ struct MacFleetCardView: View {
             linkBox(p: p, online: online)
             meters(p: p, online: online)
             DeckSectionLabel(
-                text: rolesTitle(online: online, count: roles.count),
-                color: online ? p.textSecondary : p.amber,
+                text: rolesTitle(online: online, count: roles.count, held: held.count),
+                color: held.isEmpty ? p.textSecondary : p.amber,
                 size: m.f(10)
             )
-            rolesRegion(p: p, online: online, roles: roles)
+            rolesRegion(p: p, online: online, roles: roles, held: held)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            actions(p: p, online: online)
+            actions(p: p, online: online, hasHeldRoles: !held.isEmpty)
         }
         .deckPanel(
             p,
@@ -39,8 +40,11 @@ struct MacFleetCardView: View {
         )
     }
 
-    private func rolesTitle(online: Bool, count: Int) -> String {
-        if !online { return count == 0 ? "FLEET ROLES · NONE HELD" : "FLEET ROLES · HELD · REASSIGNABLE" }
+    private func rolesTitle(online: Bool, count: Int, held: Int) -> String {
+        if !online {
+            if held > 0 { return "FLEET ROLES · HELD · REASSIGNABLE" }
+            return count == 0 ? "FLEET ROLES · NONE HELD" : "FLEET ROLES · ALSO ON AN ONLINE MAC"
+        }
         let hidden = count - Self.maxVisibleRoles
         return "FLEET ROLES · \(count) ASSIGNED" + (hidden > 0 ? " · +\(hidden) IN ROLES TAB" : "")
     }
@@ -174,7 +178,7 @@ struct MacFleetCardView: View {
     // MARK: Roles
 
     @ViewBuilder
-    private func rolesRegion(p: OpsDeckPalette, online: Bool, roles: [FleetRole]) -> some View {
+    private func rolesRegion(p: OpsDeckPalette, online: Bool, roles: [FleetRole], held: [FleetRole]) -> some View {
         if roles.isEmpty {
             VStack(spacing: m.s(8)) {
                 Text(online ? "No roles assigned yet" : "No roles held by this Mac")
@@ -201,9 +205,9 @@ struct MacFleetCardView: View {
             VStack(spacing: gap) {
                 ForEach(Array(stride(from: 0, to: visible.count, by: 2)), id: \.self) { start in
                     HStack(spacing: gap) {
-                        roleChip(visible[start], p: p, online: online)
+                        roleChip(visible[start], p: p, online: online, isHeld: held.contains(visible[start]))
                         if start + 1 < visible.count {
-                            roleChip(visible[start + 1], p: p, online: online)
+                            roleChip(visible[start + 1], p: p, online: online, isHeld: held.contains(visible[start + 1]))
                         } else {
                             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
@@ -211,21 +215,24 @@ struct MacFleetCardView: View {
                     .frame(maxHeight: m.s(online ? 58 : 36))
                 }
                 if !online {
-                    Text("Greyed, not blocking: the app keeps running, and its \(roles.count) held \(roles.count == 1 ? "role" : "roles") can move or merge elsewhere.")
+                    let tone = held.isEmpty ? p.textSecondary : p.amber
+                    Text("Greyed, not blocking: the app keeps running, and its " + (held.isEmpty
+                        ? "\(roles.count) \(roles.count == 1 ? "role is" : "roles are") also on an online Mac."
+                        : "\(held.count) held \(held.count == 1 ? "role" : "roles") can move or merge elsewhere."))
                         .font(.system(size: m.f(12, floor: 10), weight: .medium))
-                        .foregroundStyle(p.amber)
+                        .foregroundStyle(tone)
                         .minimumScaleFactor(0.8)
                         .padding(.horizontal, m.s(10))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        .background(p.amber.opacity(0.07))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(p.amber.opacity(0.3), lineWidth: 1))
+                        .background(tone.opacity(0.07))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(tone.opacity(0.3), lineWidth: 1))
                         .clipShape(RoundedRectangle(cornerRadius: 7))
                 }
             }
         }
     }
 
-    private func roleChip(_ role: FleetRole, p: OpsDeckPalette, online: Bool) -> some View {
+    private func roleChip(_ role: FleetRole, p: OpsDeckPalette, online: Bool, isHeld: Bool) -> some View {
         HStack(spacing: m.s(5)) {
             Text(online ? role.roleClass.glyph : "▲")
                 .font(.system(size: m.f(10)))
@@ -237,7 +244,7 @@ struct MacFleetCardView: View {
                 .minimumScaleFactor(0.75)
             Spacer(minLength: 2)
             if !online || role.isPinnedClass {
-                Text(online ? "PINNED" : "held")
+                Text(online ? "PINNED" : isHeld ? "held" : "shared")
                     .font(.system(size: m.f(8.5, floor: 7), weight: .bold, design: .monospaced))
                     .foregroundStyle(online ? p.amber : p.textSecondary)
                     .fixedSize()
@@ -250,7 +257,7 @@ struct MacFleetCardView: View {
 
     // MARK: Actions
 
-    private func actions(p: OpsDeckPalette, online: Bool) -> some View {
+    private func actions(p: OpsDeckPalette, online: Bool, hasHeldRoles: Bool) -> some View {
         let size = m.f(11.5, floor: 10)
         let buttonHeight = m.isTight ? 24 : m.s(29)
         return HStack(spacing: m.s(6)) {
@@ -260,6 +267,10 @@ struct MacFleetCardView: View {
                 }
                 DeckButton(title: m.isTight ? "Rename…" : "Rename Label…", foreground: p.textPrimary, fill: p.surface, stroke: p.borderStrong, size: size, height: buttonHeight) {
                     vm.renamingNode = node
+                }
+            } else if !hasHeldRoles {
+                DeckButton(title: "View Roles", foreground: p.textPrimary, fill: p.surface, stroke: p.borderStrong, size: size, height: buttonHeight) {
+                    vm.activeTab = .roles
                 }
             } else {
                 DeckButton(title: "Plan Held-Role Move…", foreground: p.amber, fill: p.amber.opacity(0.14), stroke: p.amber.opacity(0.6), size: size, height: buttonHeight) {

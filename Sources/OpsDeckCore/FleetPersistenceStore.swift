@@ -27,6 +27,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
     public var publicKeyBase64: String
     public var fleetPSK: String
     public var lastSeen: Date
+    /// Last reported headless state of this Mac. Optional, so state saved by an earlier build still loads.
+    public var runsHeadless: Bool?
 
     public init(
         id: String,
@@ -43,7 +45,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         tlsFingerprint: String,
         publicKeyBase64: String,
         fleetPSK: String,
-        lastSeen: Date = Date()
+        lastSeen: Date = Date(),
+        runsHeadless: Bool? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -60,6 +63,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.publicKeyBase64 = publicKeyBase64
         self.fleetPSK = fleetPSK
         self.lastSeen = lastSeen
+        self.runsHeadless = runsHeadless
     }
 
     public init(node: FleetNode, fleetPSK: String) {
@@ -78,6 +82,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.publicKeyBase64 = node.publicKeyBase64
         self.fleetPSK = fleetPSK
         self.lastSeen = node.lastSeen
+        self.runsHeadless = node.runsHeadless
     }
 
     public func toOfflineFleetNode() -> FleetNode {
@@ -100,7 +105,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
             reachability: .unavailable,
             consecutiveMisses: OpsDeckConstants.missThresholdForOffline,
             lastSeen: lastSeen,
-            telemetry: NodeTelemetrySnapshot(ramTotalGB: memoryTotalGB)
+            telemetry: NodeTelemetrySnapshot(ramTotalGB: memoryTotalGB),
+            runsHeadless: runsHeadless
         )
     }
 }

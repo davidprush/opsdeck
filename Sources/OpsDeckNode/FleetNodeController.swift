@@ -36,6 +36,8 @@ public final class FleetNodeController {
 
     /// False for the demo fleet, which never saves or links.
     private let isLive: Bool
+    /// What runs this node: the OpsDeck app, or opsdeckctl serve.
+    public let nodeKind: NodeKind
     @ObservationIgnored private let telemetryCollector = UserlandTelemetryCollector()
     @ObservationIgnored private let sharedRoster = SharedRoster()
     @ObservationIgnored private var removedByPeers: [String: PersistedPeerRecord] = [:]
@@ -49,9 +51,11 @@ public final class FleetNodeController {
     public init(
         stateDirectory: URL? = nil,
         preferredPort: UInt16 = OpsDeckConstants.defaultPort,
-        isLive: Bool = true
+        isLive: Bool = true,
+        nodeKind: NodeKind = .windowed
     ) {
         self.isLive = isLive
+        self.nodeKind = nodeKind
         self.store = FleetPersistenceStore(directoryURL: stateDirectory)
         self.localIdentity = store.loadOrCreateIdentity()
         self.pairingCode = isLive ? store.loadOrCreatePairingCode() : PairingCodeAuth.generateSixDigitCode()
@@ -97,7 +101,8 @@ public final class FleetNodeController {
             tlsFingerprint: localIdentity.tlsFingerprint,
             publicKeyBase64: localIdentity.publicKeyBase64,
             isLocal: true,
-            telemetry: telemetryCollector.sample()
+            telemetry: telemetryCollector.sample(),
+            runsHeadless: nodeKind == .headless
         )
         nodes = [localNode] + state.peers
             .filter { $0.id != localNodeID && !unenrolledIDs.contains($0.id) }
@@ -126,6 +131,7 @@ public final class FleetNodeController {
             pairingCode: pairingCode
         )
         // The link service calls the providers on its own threads, so they must not touch this main-actor object.
+        service.nodeKind = nodeKind
         service.telemetryProvider = { [telemetryCollector] in telemetryCollector.sample() }
         service.rosterProvider = { [sharedRoster] in sharedRoster.value }
         service.onPeerPaired = { [weak self] outcome in
@@ -140,6 +146,9 @@ public final class FleetNodeController {
         }
         service.onStatusReceived = { [weak self] env in
             Task { @MainActor [weak self] in self?.handleStatus(env) }
+        }
+        service.onPeerKindReceived = { [weak self] peerID, kind in
+            Task { @MainActor [weak self] in self?.recordReportedKind(kind, for: peerID) }
         }
         service.onPeerUnenrolled = { [weak self] peerID in
             Task { @MainActor [weak self] in self?.handleRemoteUnenroll(peerID: peerID) }
@@ -207,6 +216,7 @@ public final class FleetNodeController {
                 rttMs: result.rttMs,
                 in: nodes
             )
+            recordReportedKind(result.nodeKind, for: peer.id)
             if !peer.isOnline {
                 appendEvent("\(peer.effectiveName) online", tone: .success)
             }
@@ -222,6 +232,15 @@ public final class FleetNodeController {
                 appendEvent("\(updated.effectiveName) unavailable · greyed", tone: .warning)
             }
         }
+    }
+
+    /// Remembers whether a linked Mac runs headless. A Mac that does not say keeps its last known state.
+    private func recordReportedKind(_ kind: String?, for peerID: String) {
+        guard let flag = FleetNode.headlessFlag(fromReported: kind),
+              let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }),
+              nodes[idx].runsHeadless != flag else { return }
+        nodes[idx].runsHeadless = flag
+        persist()
     }
 
     /// A linked Mac that reaches this one is online, also when macOS does not yet let this one reach out.

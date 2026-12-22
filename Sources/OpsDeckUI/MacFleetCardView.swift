@@ -73,6 +73,11 @@ struct MacFleetCardView: View {
                     if node.isLocal {
                         DeckPill(text: "THIS MAC", color: p.blue, size: m.f(8.5, floor: 7.5))
                     }
+                    if let label = node.headlessLabel {
+                        DeckPill(text: label, color: p.purple, size: m.f(8.5, floor: 7.5))
+                            .help("This Mac runs OpsDeck headless, via opsdeckctl serve.")
+                            .accessibilityLabel("Headless node")
+                    }
                 }
                 Text(node.coreSummary.isEmpty ? node.chipName : node.coreSummary)
                     .font(.system(size: m.f(11.5, floor: 10), design: .monospaced))

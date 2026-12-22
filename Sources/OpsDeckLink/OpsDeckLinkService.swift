@@ -83,6 +83,9 @@ public struct OpsDeckWireMessage: Codable, Sendable {
     public var fleetPSK: String?
     public var signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?
     public var signedRoster: SignedStatusEnvelope<FleetRosterSnapshot>?
+    /// "headless" when the sending Mac runs opsdeckctl serve, "windowed" for the OpsDeck app.
+    /// Outside the signed status, so builds that do not know this field still verify each other.
+    public var nodeKind: String?
 
     public init(
         kind: Kind,
@@ -101,7 +104,8 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         reason: String? = nil,
         fleetPSK: String? = nil,
         signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>? = nil,
-        signedRoster: SignedStatusEnvelope<FleetRosterSnapshot>? = nil
+        signedRoster: SignedStatusEnvelope<FleetRosterSnapshot>? = nil,
+        nodeKind: String? = nil
     ) {
         self.kind = kind
         self.nodeID = nodeID
@@ -120,22 +124,38 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         self.fleetPSK = fleetPSK
         self.signedStatus = signedStatus
         self.signedRoster = signedRoster
+        self.nodeKind = nodeKind
+    }
+}
+
+extension FleetNode {
+    /// Reads a reported node kind. Nil when the other Mac did not say, so an earlier value stays.
+    public static func headlessFlag(fromReported kind: String?) -> Bool? {
+        switch kind {
+        case NodeKind.headless.rawValue: return true
+        case NodeKind.windowed.rawValue: return false
+        default: return nil
+        }
     }
 }
 
 public struct PairedPeerOutcome: Sendable {
     public let node: FleetNode
+    /// Node kind reported by the paired Mac, or nil when it did not say.
+    public let reportedNodeKind: String?
     public let verifiedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?
     public let verifiedRoster: SignedStatusEnvelope<FleetRosterSnapshot>?
     public let fleetPSK: String
 
     public init(
         node: FleetNode,
+        reportedNodeKind: String? = nil,
         verifiedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>?,
         verifiedRoster: SignedStatusEnvelope<FleetRosterSnapshot>?,
         fleetPSK: String
     ) {
         self.node = node
+        self.reportedNodeKind = reportedNodeKind
         self.verifiedStatus = verifiedStatus
         self.verifiedRoster = verifiedRoster
         self.fleetPSK = fleetPSK
@@ -148,6 +168,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     public private(set) var listeningPort: UInt16
     public private(set) var pairingCode: String
     public var fleetPSK: String
+    /// What runs this node. Reported to linked Macs so their fleet cards can label a headless node.
+    public var nodeKind: NodeKind = .windowed
 
     private let queue = DispatchQueue(label: "com.opsdeck.link", qos: .userInitiated)
     private let stateLock = NSLock()
@@ -164,6 +186,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     public var onRelinkRequested: (@Sendable (SignedStatusEnvelope<FleetRosterSnapshot>) async -> Bool)?
     /// A Mac checked this one and sent its own signed status along.
     public var onStatusReceived: (@Sendable (SignedStatusEnvelope<NodeTelemetrySnapshot>) -> Void)?
+    /// A linked Mac reached this one. Second value: the node kind it reported, or nil.
+    public var onPeerKindReceived: (@Sendable (String, String?) -> Void)?
     public private(set) var isListening = false
     public var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
 
@@ -343,7 +367,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             nonce: nonce,
             proof: proof,
             signedStatus: signedStatus,
-            signedRoster: signedRoster
+            signedRoster: signedRoster,
+            nodeKind: nodeKind.rawValue
         )
         try await sendFramed(verifyMsg, over: conn)
 
@@ -384,8 +409,11 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             telemetry: reply.signedStatus?.payload ?? NodeTelemetrySnapshot(ramTotalGB: reply.memoryTotalGB)
         )
 
+        var reportedPeer = peerNode
+        reportedPeer.runsHeadless = FleetNode.headlessFlag(fromReported: reply.nodeKind)
         return PairedPeerOutcome(
-            node: peerNode,
+            node: reportedPeer,
+            reportedNodeKind: reply.nodeKind,
             verifiedStatus: reply.signedStatus,
             verifiedRoster: reply.signedRoster,
             fleetPSK: reply.fleetPSK ?? fleetPSK
@@ -397,7 +425,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         node: FleetNode,
         localStatus: NodeTelemetrySnapshot? = nil,
         timeoutSeconds: TimeInterval = 3.0
-    ) async throws -> (telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?) {
+    ) async throws -> (telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, nodeKind: String?) {
         let start = Date()
         let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds)
         defer { conn.cancel() }
@@ -408,7 +436,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             tlsFingerprint: identity.tlsFingerprint,
             publicKeyBase64: identity.publicKeyBase64,
             fleetPSK: fleetPSK,
-            signedStatus: try localStatus.map { try identity.sign($0) }
+            signedStatus: try localStatus.map { try identity.sign($0) },
+            nodeKind: nodeKind.rawValue
         )
         try await sendFramed(req, over: conn)
         let resp = try await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds)
@@ -422,7 +451,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             throw OpsDeckPairingError.invalidSignature
         }
         let rtt = max(0.2, Date().timeIntervalSince(start) * 1000.0)
-        return (env.payload, rtt, resp.signedRoster)
+        return (env.payload, rtt, resp.signedRoster, resp.nodeKind)
     }
 
     public func syncRoster(_ snapshot: FleetRosterSnapshot, to node: FleetNode, timeoutSeconds: TimeInterval = 3.0) async throws {
@@ -498,6 +527,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
                 case .statusRequest:
                     if let status = first.signedStatus, status.verify() {
                         self.onStatusReceived?(status)
+                        self.onPeerKindReceived?(status.signerNodeID, first.nodeKind)
                     }
                     let snap = self.telemetryProvider?() ?? NodeTelemetrySnapshot(ramTotalGB: self.localInfo.memoryTotalGB)
                     let signedStatus = try self.identity.sign(snap)
@@ -509,7 +539,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
                         tlsFingerprint: self.identity.tlsFingerprint,
                         publicKeyBase64: self.identity.publicKeyBase64,
                         signedStatus: signedStatus,
-                        signedRoster: signedRoster
+                        signedRoster: signedRoster,
+                        nodeKind: self.nodeKind.rawValue
                     )
                     try await self.sendFramed(resp, over: conn)
                 case .rosterSync:
@@ -609,7 +640,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             listeningPort: listeningPort,
             fleetPSK: fleetPSK,
             signedStatus: signedStatus,
-            signedRoster: signedRoster
+            signedRoster: signedRoster,
+            nodeKind: nodeKind.rawValue
         )
         try await sendFramed(accepted, over: conn)
 
@@ -640,8 +672,11 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             telemetry: verifyMsg.signedStatus?.payload ?? NodeTelemetrySnapshot(ramTotalGB: verifyMsg.memoryTotalGB)
         )
 
+        var reportedPeer = peerNode
+        reportedPeer.runsHeadless = FleetNode.headlessFlag(fromReported: verifyMsg.nodeKind)
         onPeerPaired?(PairedPeerOutcome(
-            node: peerNode,
+            node: reportedPeer,
+            reportedNodeKind: verifyMsg.nodeKind,
             verifiedStatus: verifyMsg.signedStatus,
             verifiedRoster: verifyMsg.signedRoster,
             fleetPSK: fleetPSK

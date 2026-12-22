@@ -84,7 +84,7 @@ enum HeadlessNode {
             break
         }
 
-        let node = FleetNodeController(stateDirectory: options.stateDirectory, preferredPort: options.port)
+        let node = FleetNodeController(stateDirectory: options.stateDirectory, preferredPort: options.port, nodeKind: .headless)
         node.onEvent = { log($0.message) }
         server = try ControlServer(node: node, kind: .headless, claim: claim)
         try node.start()

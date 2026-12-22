@@ -320,4 +320,69 @@ struct HeadlessNodeTests {
         #expect(vm.nodes.count == 2)
         #expect(vm.onlineCount == 2)
     }
+
+    @Test("A headless node's card is labeled headless on a linked Mac, a windowed node is not, and the label survives a relaunch")
+    func testHeadlessCardLabel() async throws {
+        let folders = [makeStateFolder(), makeStateFolder(), makeStateFolder()]
+        defer { folders.forEach { try? FileManager.default.removeItem(at: $0) } }
+        var desk = FleetNodeController(stateDirectory: folders[0], preferredPort: 47953)
+        let headless = FleetNodeController(stateDirectory: folders[1], preferredPort: 47954, nodeKind: .headless)
+        let windowed = FleetNodeController(stateDirectory: folders[2], preferredPort: 47955)
+        let deskID = desk.localNodeID
+        let headlessID = headless.localNodeID
+        let windowedID = windowed.localNodeID
+        try desk.start(enableBonjour: false)
+        try headless.start(enableBonjour: false)
+        try windowed.start(enableBonjour: false)
+        defer {
+            desk.stop()
+            headless.stop()
+            windowed.stop()
+        }
+        try await waitUntil { desk.isListening && headless.isListening && windowed.isListening }
+
+        // The desk links the headless node; the windowed node links the desk, so the desk learns it from the other side.
+        try await desk.link(host: "127.0.0.1", port: 47954, code: headless.pairingCode, expectedFingerprint: nil)
+        try await windowed.link(host: "127.0.0.1", port: 47953, code: desk.pairingCode, expectedFingerprint: nil)
+        try await waitUntil { desk.nodes.contains { $0.id == windowedID } }
+        for _ in 0..<3 {
+            await desk.checkFleet()
+            await headless.checkFleet()
+            await windowed.checkFleet()
+        }
+        try await waitUntil {
+            desk.nodes.first { $0.id == headlessID }?.runsHeadless == true
+                && desk.nodes.first { $0.id == windowedID }?.runsHeadless == false
+        }
+
+        #expect(desk.nodes.first { $0.id == headlessID }?.headlessLabel == "HEADLESS")
+        #expect(desk.nodes.first { $0.id == windowedID }?.headlessLabel == nil)
+        #expect(desk.nodes.first { $0.id == deskID }?.headlessLabel == nil) // this Mac runs the windowed app
+        #expect(headless.nodes.first { $0.id == deskID }?.headlessLabel == nil)
+        #expect(windowed.nodes.first { $0.id == deskID }?.headlessLabel == nil)
+        // Link and held-role behavior is unchanged.
+        #expect(desk.nodes.count == 3)
+        #expect(desk.nodes.filter(\.isOnline).count == 3)
+        #expect(desk.heldRoles.isEmpty)
+
+        // Relaunch: the saved label is kept while the Macs are not checked yet.
+        desk.stop()
+        desk = FleetNodeController(stateDirectory: folders[0], preferredPort: 47953)
+        #expect(desk.nodes.first { $0.id == headlessID }?.headlessLabel == "HEADLESS")
+        #expect(desk.nodes.first { $0.id == windowedID }?.headlessLabel == nil)
+    }
+
+    @Test("Only a reported headless kind labels a card, and an older Mac that reports nothing keeps its last state")
+    func testHeadlessFlagParsing() {
+        #expect(FleetNode.headlessFlag(fromReported: "headless") == true)
+        #expect(FleetNode.headlessFlag(fromReported: "windowed") == false)
+        #expect(FleetNode.headlessFlag(fromReported: nil) == nil)
+        #expect(FleetNode.headlessFlag(fromReported: "command") == nil)
+        var node = peer("h", name: "H")
+        #expect(node.headlessLabel == nil)
+        node.runsHeadless = false
+        #expect(node.headlessLabel == nil)
+        node.runsHeadless = true
+        #expect(node.headlessLabel == "HEADLESS")
+    }
 }

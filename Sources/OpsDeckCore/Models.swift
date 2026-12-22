@@ -184,6 +184,8 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
     public var consecutiveMisses: Int
     public var lastSeen: Date
     public var telemetry: NodeTelemetrySnapshot
+    /// True when the Mac last reported that it runs headless, via opsdeckctl serve. Nil when unknown.
+    public var runsHeadless: Bool?
 
     public init(
         id: String,
@@ -204,7 +206,8 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         reachability: NodeReachability = .online,
         consecutiveMisses: Int = 0,
         lastSeen: Date = Date(),
-        telemetry: NodeTelemetrySnapshot = NodeTelemetrySnapshot()
+        telemetry: NodeTelemetrySnapshot = NodeTelemetrySnapshot(),
+        runsHeadless: Bool? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -225,6 +228,12 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         self.consecutiveMisses = consecutiveMisses
         self.lastSeen = lastSeen
         self.telemetry = telemetry
+        self.runsHeadless = runsHeadless
+    }
+
+    /// The card label for a Mac that runs headless, or nil.
+    public var headlessLabel: String? {
+        runsHeadless == true ? "HEADLESS" : nil
     }
 
     public var effectiveName: String {

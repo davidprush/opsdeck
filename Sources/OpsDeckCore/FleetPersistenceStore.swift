@@ -119,6 +119,32 @@ public struct PersistedRoleRecord: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// One undo step. removedPeer is set when the step removed a Mac.
+public struct PersistedUndoRecord: Codable, Equatable, Sendable {
+    public var id: UUID
+    public var summary: String
+    public var timestamp: Date
+    public var previousRoles: [PersistedRoleRecord]
+    public var previousAssignments: [String: [String]]
+    public var removedPeer: PersistedPeerRecord?
+
+    public init(
+        id: UUID,
+        summary: String,
+        timestamp: Date,
+        previousRoles: [PersistedRoleRecord],
+        previousAssignments: [String: [String]],
+        removedPeer: PersistedPeerRecord? = nil
+    ) {
+        self.id = id
+        self.summary = summary
+        self.timestamp = timestamp
+        self.previousRoles = previousRoles
+        self.previousAssignments = previousAssignments
+        self.removedPeer = removedPeer
+    }
+}
+
 public struct PersistedFleetState: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var identity: PersistedIdentityRecord?
@@ -131,6 +157,13 @@ public struct PersistedFleetState: Codable, Equatable, Sendable {
     public var roleAssignments: [String: [String]]
     public var themeModeRaw: String
     public var showHiveDeckTile: Bool
+    // Optional, so that a state file from an earlier build still loads.
+    public var pairingCode: String?
+    public var undo: [PersistedUndoRecord]?
+    /// Macs that removed this Mac. Each one can undo that with its pinned identity.
+    public var removedByPeers: [PersistedPeerRecord]?
+    /// Restored Macs that have not confirmed the link again.
+    public var pendingRelinkIDs: [String]?
 
     public init(
         schemaVersion: Int = 1,
@@ -162,6 +195,8 @@ public struct PersistedFleetState: Codable, Equatable, Sendable {
 public final class FleetPersistenceStore: @unchecked Sendable {
     public let fileURL: URL
     private let lock = NSLock()
+
+    public var directoryURL: URL { fileURL.deletingLastPathComponent() }
 
     public init(directoryURL: URL? = nil, fileName: String = "fleet-state.json") {
         if let dir = directoryURL {
@@ -195,11 +230,15 @@ public final class FleetPersistenceStore: @unchecked Sendable {
         let data = try encoder.encode(state)
         let tmpURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)")
         try data.write(to: tmpURL, options: .atomic)
+        // The file holds this Mac's private key and pairing code.
+        let ownerOnly: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
+        try FileManager.default.setAttributes(ownerOnly, ofItemAtPath: tmpURL.path)
         if FileManager.default.fileExists(atPath: fileURL.path) {
             _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
         } else {
             try FileManager.default.moveItem(at: tmpURL, to: fileURL)
         }
+        try FileManager.default.setAttributes(ownerOnly, ofItemAtPath: fileURL.path)
     }
 
     public func loadOrCreateIdentity() -> NodeIdentity {
@@ -218,12 +257,29 @@ public final class FleetPersistenceStore: @unchecked Sendable {
         return fresh
     }
 
+    /// The saved code, so a code read before a restart still works after it.
+    public func loadOrCreatePairingCode() -> String {
+        if let saved = load().pairingCode, PairingCodeAuth.isValidSixDigitCode(saved) {
+            return saved
+        }
+        let fresh = PairingCodeAuth.generateSixDigitCode()
+        try? savePairingCode(fresh)
+        return fresh
+    }
+
+    public func savePairingCode(_ code: String) throws {
+        var state = load()
+        state.pairingCode = code
+        try save(state)
+    }
+
     /// Resets remote peers, roles, and assignments while strictly preserving the local node identity invariant.
     public func resetLocalFleet() throws -> PersistedFleetState {
         var state = load()
         let preservedIdentity = state.identity
         let preservedTheme = state.themeModeRaw
         let preservedTile = state.showHiveDeckTile
+        let preservedCode = state.pairingCode
         state = PersistedFleetState(
             schemaVersion: 1,
             identity: preservedIdentity,
@@ -237,6 +293,7 @@ public final class FleetPersistenceStore: @unchecked Sendable {
             themeModeRaw: preservedTheme,
             showHiveDeckTile: preservedTile
         )
+        state.pairingCode = preservedCode
         try save(state)
         return state
     }

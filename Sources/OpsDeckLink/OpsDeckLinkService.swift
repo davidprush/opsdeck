@@ -62,6 +62,8 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         case rosterSync
         case rosterAck
         case unenrollNotice
+        case relinkRequest
+        case relinkRejected
     }
 
     public var kind: Kind
@@ -158,6 +160,11 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     public var onPeerPaired: (@Sendable (PairedPeerOutcome) -> Void)?
     public var onRosterReceived: (@Sendable (SignedStatusEnvelope<FleetRosterSnapshot>) -> Void)?
     public var onPeerUnenrolled: (@Sendable (String) -> Void)?
+    /// A Mac that removed this one undid that. Returns true when this Mac accepts the link again.
+    public var onRelinkRequested: (@Sendable (SignedStatusEnvelope<FleetRosterSnapshot>) async -> Bool)?
+    /// A Mac checked this one and sent its own signed status along.
+    public var onStatusReceived: (@Sendable (SignedStatusEnvelope<NodeTelemetrySnapshot>) -> Void)?
+    public private(set) var isListening = false
     public var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
 
     private var discoveredPeers: [String: DiscoveredPeer] = [:]
@@ -166,12 +173,13 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         identity: NodeIdentity,
         localInfo: LocalHostInfo = LocalHostDetector.detect(),
         preferredPort: UInt16 = OpsDeckConstants.defaultPort,
-        fleetPSK: String = PairingCodeAuth.generateFleetPSK()
+        fleetPSK: String = PairingCodeAuth.generateFleetPSK(),
+        pairingCode: String = PairingCodeAuth.generateSixDigitCode()
     ) {
         self.identity = identity
         self.localInfo = localInfo
         self.listeningPort = preferredPort
-        self.pairingCode = PairingCodeAuth.generateSixDigitCode()
+        self.pairingCode = pairingCode
         self.fleetPSK = fleetPSK
     }
 
@@ -203,10 +211,14 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         }
 
         listener.stateUpdateHandler = { [weak self] state in
-            if case .ready = state, let actualPort = listener.port?.rawValue {
-                self?.stateLock.lock()
-                self?.listeningPort = actualPort
-                self?.stateLock.unlock()
+            guard let self else { return }
+            self.stateLock.withLock {
+                if case .ready = state, let actualPort = listener.port?.rawValue {
+                    self.listeningPort = actualPort
+                    self.isListening = true
+                } else {
+                    self.isListening = false
+                }
             }
         }
 
@@ -347,7 +359,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             throw OpsDeckPairingError.invalidSignature
         }
 
-        let detectedLink: LinkType = (cleanHost == "127.0.0.1" || cleanHost == "localhost")
+        let detectedLink: LinkType = InterfaceClassifier.isLoopbackAddress(cleanHost)
             ? .loopback
             : InterfaceClassifier.preferredLinkType()
 
@@ -380,8 +392,10 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         )
     }
 
+    /// Asks a Mac for its status. With localStatus, that Mac also learns this one's status, so one working direction is enough.
     public func probePeerStatus(
         node: FleetNode,
+        localStatus: NodeTelemetrySnapshot? = nil,
         timeoutSeconds: TimeInterval = 3.0
     ) async throws -> (telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?) {
         let start = Date()
@@ -393,7 +407,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             nodeID: identity.nodeID,
             tlsFingerprint: identity.tlsFingerprint,
             publicKeyBase64: identity.publicKeyBase64,
-            fleetPSK: fleetPSK
+            fleetPSK: fleetPSK,
+            signedStatus: try localStatus.map { try identity.sign($0) }
         )
         try await sendFramed(req, over: conn)
         let resp = try await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds)
@@ -441,6 +456,33 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         try? await sendFramed(msg, over: conn)
     }
 
+    /// Asks a Mac that this one removed and then restored to link again. False means it refused.
+    public func requestRelink(_ snapshot: FleetRosterSnapshot, to node: FleetNode, timeoutSeconds: TimeInterval = 3.0) async throws -> Bool {
+        let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds)
+        defer { conn.cancel() }
+        let msg = OpsDeckWireMessage(
+            kind: .relinkRequest,
+            nodeID: identity.nodeID,
+            tlsFingerprint: identity.tlsFingerprint,
+            publicKeyBase64: identity.publicKeyBase64,
+            signedRoster: try identity.sign(snapshot)
+        )
+        try await sendFramed(msg, over: conn)
+        return try await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds).kind == .rosterAck
+    }
+
+    /// The name of the OpsDeck node that answers on this Mac's port, or nil when none does.
+    public static func localNodeName(port: UInt16) async -> String? {
+        let probe = OpsDeckLinkService(identity: NodeIdentity(), pairingCode: "")
+        guard let conn = try? await probe.connect(host: "127.0.0.1", port: port, timeoutSeconds: 2) else { return nil }
+        defer { conn.cancel() }
+        let request = OpsDeckWireMessage(kind: .statusRequest, nodeID: probe.identity.nodeID)
+        guard (try? await probe.sendFramed(request, over: conn)) != nil,
+              let reply = try? await probe.receiveFramed(over: conn, timeoutSeconds: 2),
+              reply.kind == .statusResponse else { return nil }
+        return reply.displayName
+    }
+
     // MARK: - Incoming Connection Handler
 
     private func handleIncomingConnection(_ conn: NWConnection) {
@@ -454,6 +496,9 @@ public final class OpsDeckLinkService: @unchecked Sendable {
                 case .pairHello:
                     try await self.handlePairingServer(hello: first, over: conn)
                 case .statusRequest:
+                    if let status = first.signedStatus, status.verify() {
+                        self.onStatusReceived?(status)
+                    }
                     let snap = self.telemetryProvider?() ?? NodeTelemetrySnapshot(ramTotalGB: self.localInfo.memoryTotalGB)
                     let signedStatus = try self.identity.sign(snap)
                     let signedRoster = self.rosterProvider.flatMap { try? self.identity.sign($0()) }
@@ -475,6 +520,17 @@ public final class OpsDeckLinkService: @unchecked Sendable {
                     try await self.sendFramed(ack, over: conn)
                 case .unenrollNotice:
                     self.onPeerUnenrolled?(first.nodeID)
+                case .relinkRequest:
+                    var accepted = false
+                    if let sr = first.signedRoster, sr.verify(), let handler = self.onRelinkRequested {
+                        accepted = await handler(sr)
+                    }
+                    let reply = OpsDeckWireMessage(
+                        kind: accepted ? .rosterAck : .relinkRejected,
+                        nodeID: self.identity.nodeID,
+                        tlsFingerprint: self.identity.tlsFingerprint
+                    )
+                    try await self.sendFramed(reply, over: conn)
                 default:
                     break
                 }
@@ -574,7 +630,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             memoryTotalGB: verifyMsg.memoryTotalGB,
             hostAddress: remoteHost,
             port: verifyMsg.listeningPort ?? OpsDeckConstants.defaultPort,
-            linkType: (remoteHost == "127.0.0.1" || remoteHost == "::1") ? .loopback : InterfaceClassifier.preferredLinkType(),
+            linkType: InterfaceClassifier.isLoopbackAddress(remoteHost) ? .loopback : InterfaceClassifier.preferredLinkType(),
             tlsFingerprint: verifyMsg.tlsFingerprint,
             publicKeyBase64: verifyMsg.publicKeyBase64,
             isLocal: false,

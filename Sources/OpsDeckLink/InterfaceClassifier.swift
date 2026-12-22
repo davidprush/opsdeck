@@ -18,6 +18,12 @@ public struct DetectedInterface: Equatable, Sendable, Identifiable {
 }
 
 public enum InterfaceClassifier {
+    /// True for an address that only works on the Mac that reported it. Network adds the interface after "%".
+    public static func isLoopbackAddress(_ host: String) -> Bool {
+        let bare = host.split(separator: "%").first.map(String.init) ?? host
+        return bare == "localhost" || bare == "::1" || bare.hasPrefix("127.")
+    }
+
     public static func classify(interfaceName: String) -> LinkType {
         let lower = interfaceName.lowercased()
         if lower.hasPrefix("bridge") || lower.contains("thunderbolt") {

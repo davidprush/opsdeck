@@ -110,19 +110,47 @@ public struct RoleUndoRecord: Equatable, Identifiable, Sendable {
     public let timestamp: Date
     public let previousRoles: [FleetRole]
     public let previousAssignments: [String: [String]]
+    /// Set when this step removed a Mac, so undo can link it again.
+    public let removedNode: FleetNode?
 
     public init(
         id: UUID = UUID(),
         summary: String,
         timestamp: Date = Date(),
         previousRoles: [FleetRole],
-        previousAssignments: [String: [String]]
+        previousAssignments: [String: [String]],
+        removedNode: FleetNode? = nil
     ) {
         self.id = id
         self.summary = summary
         self.timestamp = timestamp
         self.previousRoles = previousRoles
         self.previousAssignments = previousAssignments
+        self.removedNode = removedNode
+    }
+}
+
+extension RoleUndoRecord {
+    public func toPersisted() -> PersistedUndoRecord {
+        PersistedUndoRecord(
+            id: id,
+            summary: summary,
+            timestamp: timestamp,
+            previousRoles: previousRoles.map { $0.toPersisted() },
+            previousAssignments: previousAssignments,
+            removedPeer: removedNode.map { PersistedPeerRecord(node: $0, fleetPSK: "") }
+        )
+    }
+
+    public static func fromPersisted(_ record: PersistedUndoRecord) -> RoleUndoRecord {
+        RoleUndoRecord(
+            id: record.id,
+            summary: record.summary,
+            timestamp: record.timestamp,
+            previousRoles: record.previousRoles.map(FleetRole.fromPersisted),
+            previousAssignments: record.previousAssignments,
+            removedNode: record.removedPeer?.toOfflineFleetNode()
+        )
     }
 }
 

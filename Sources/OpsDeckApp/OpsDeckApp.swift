@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import OpsDeckCore
 import OpsDeckAssistant
+import OpsDeckNode
 import OpsDeckUI
 
 @MainActor
@@ -68,7 +69,61 @@ enum OpsDeckMain {
         if let idx = args.firstIndex(of: WorkerTextRuntime.argument), idx + 1 < args.count {
             WorkerTextRuntime.runWorker(modelDirectory: args[idx + 1])
         }
+        if !args.contains("--fixture") {
+            claimNode()
+        }
         OpsDeckApp.main()
+    }
+
+    /// Held for the life of the app. Nil in the demo fleet.
+    @MainActor static private(set) var claim: NodeClaim?
+
+    /// One node at a time: reports a running node and exits.
+    @MainActor
+    private static func claimNode() {
+        do {
+            let directory = FleetPersistenceStore(directoryURL: LaunchOptions.stateDirectory).directoryURL
+            claim = try NodeClaim.acquire(directory: directory, kind: .windowed)
+        } catch {
+            reportAndExit(error.localizedDescription)
+        }
+        // The node of another user has its own saved state but the same port.
+        if case .opsDeck(let name) = NodePort.occupant(of: LaunchOptions.port) {
+            reportAndExit("Another OpsDeck node (\(name)) already uses port \(LaunchOptions.port) on this Mac. Quit it first.")
+        }
+    }
+
+    @MainActor
+    private static func reportAndExit(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("OpsDeck: \(message)\n".utf8))
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        app.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "OpsDeck is already running"
+        alert.informativeText = message
+        alert.addButton(withTitle: "Quit")
+        // Exits also when no one is at the Mac to click.
+        let timeout = Timer(timeInterval: 30, repeats: false) { _ in exit(1) }
+        RunLoop.main.add(timeout, forMode: .common)
+        alert.runModal()
+        exit(1)
+    }
+}
+
+private enum LaunchOptions {
+    static var stateDirectory: URL? {
+        value(after: "--state-dir").map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    static var port: UInt16 {
+        value(after: "--port").flatMap(UInt16.init) ?? OpsDeckConstants.defaultPort
+    }
+
+    private static func value(after option: String) -> String? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let idx = args.firstIndex(of: option), idx + 1 < args.count else { return nil }
+        return args[idx + 1]
     }
 }
 
@@ -108,16 +163,6 @@ struct OpsDeckApp: App {
             snapPath = args[idx + 1]
         }
 
-        var stateDir: URL? = nil
-        if let idx = args.firstIndex(of: "--state-dir"), idx + 1 < args.count {
-            stateDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
-        }
-
-        var port: UInt16 = OpsDeckConstants.defaultPort
-        if let idx = args.firstIndex(of: "--port"), idx + 1 < args.count, let p = UInt16(args[idx + 1]) {
-            port = p
-        }
-
         // Optional diagnostics: one JSON line for each Assistant generation.
         var assistantLog: URL? = nil
         if let idx = args.firstIndex(of: "--assistant-log"), idx + 1 < args.count {
@@ -128,9 +173,10 @@ struct OpsDeckApp: App {
             useFixture: useFixture,
             initialTab: initialTab,
             initialTheme: initialTheme,
-            stateDirectory: stateDir,
-            preferredPort: port,
-            assistant: AdvisoryCoordinator(isEnabled: snapPath == nil, logURL: assistantLog)
+            stateDirectory: LaunchOptions.stateDirectory,
+            preferredPort: LaunchOptions.port,
+            assistant: AdvisoryCoordinator(isEnabled: snapPath == nil, logURL: assistantLog),
+            claim: OpsDeckMain.claim
         )
         if args.contains("--theme") {
             model.themeMode = initialTheme // an explicit launch option wins over the saved theme

@@ -13,8 +13,10 @@ let package = Package(
         .library(name: "OpsDeckRoles", targets: ["OpsDeckRoles"]),
         .library(name: "OpsDeckHealth", targets: ["OpsDeckHealth"]),
         .library(name: "OpsDeckAssistant", targets: ["OpsDeckAssistant"]),
+        .library(name: "OpsDeckNode", targets: ["OpsDeckNode"]),
         .library(name: "OpsDeckUI", targets: ["OpsDeckUI"]),
-        .executable(name: "OpsDeckApp", targets: ["OpsDeckApp"])
+        .executable(name: "OpsDeckApp", targets: ["OpsDeckApp"]),
+        .executable(name: "opsdeckctl", targets: ["opsdeckctl"])
     ],
     dependencies: [
         .package(url: "https://github.com/ml-explore/mlx-swift", .upToNextMinor(from: "0.33.0")),
@@ -58,8 +60,19 @@ let package = Package(
             ]
         ),
         .target(
+            name: "OpsDeckNode",
+            dependencies: [
+                "OpsDeckCore",
+                "OpsDeckLink",
+                "OpsDeckTelemetry",
+                "OpsDeckRoles",
+                "OpsDeckHealth"
+            ]
+        ),
+        .target(
             name: "OpsDeckUI",
             dependencies: [
+                "OpsDeckNode",
                 "OpsDeckCore",
                 "OpsDeckLink",
                 "OpsDeckTelemetry",
@@ -70,7 +83,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "OpsDeckApp",
-            dependencies: ["OpsDeckCore", "OpsDeckAssistant", "OpsDeckUI"]
+            dependencies: ["OpsDeckCore", "OpsDeckAssistant", "OpsDeckNode", "OpsDeckUI"]
+        ),
+        .executableTarget(
+            name: "opsdeckctl",
+            dependencies: ["OpsDeckCore", "OpsDeckNode"]
         ),
         .testTarget(
             name: "OpsDeckTests",
@@ -81,6 +98,7 @@ let package = Package(
                 "OpsDeckRoles",
                 "OpsDeckHealth",
                 "OpsDeckAssistant",
+                "OpsDeckNode",
                 "OpsDeckUI"
             ]
         )

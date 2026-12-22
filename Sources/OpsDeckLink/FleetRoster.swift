@@ -169,7 +169,8 @@ public enum FleetRosterCoordinator {
     /// Merges a verified remote roster snapshot into local state:
     /// - Enforces local node invariant (never removes localNodeID)
     /// - Applies inherited fleet membership (brings in peers already linked to the remote Mac)
-    /// - Respects clean unenroll tombstones
+    /// - Respects clean unenroll tombstones; the roster with the higher epoch decides, so an undone removal stays undone
+    /// - Keeps the address of a reachable Mac, and never adopts a loopback address (each Mac lists itself at 127.0.0.1)
     /// - Adopts newer rolePlan when remote.fleetEpoch > localEpoch
     public static func merge(
         remote: FleetRosterSnapshot,
@@ -180,7 +181,14 @@ public enum FleetRosterCoordinator {
         currentEpoch: UInt64
     ) -> RosterMergeResult {
         // Local node can never be unenrolled from itself
-        var mergedUnenrolled = currentUnenrolled.union(remote.unenrolledIDs)
+        let currentIDs = Set(currentNodes.map(\.id))
+        let remoteIDs = Set(remote.members.map(\.nodeID)).subtracting(remote.unenrolledIDs)
+        // A fleet that removed this Mac cannot bring its members back here.
+        let remoteRelists = remote.fleetEpoch > currentEpoch && !remote.unenrolledIDs.contains(localNodeID)
+        var mergedUnenrolled = remoteRelists ? currentUnenrolled.subtracting(remoteIDs) : currentUnenrolled
+        for id in remote.unenrolledIDs where !(currentEpoch > remote.fleetEpoch && currentIDs.contains(id)) {
+            mergedUnenrolled.insert(id)
+        }
         mergedUnenrolled.remove(localNodeID)
 
         var nodesByID = Dictionary(uniqueKeysWithValues: currentNodes.map { ($0.id, $0) })
@@ -200,8 +208,10 @@ public enum FleetRosterCoordinator {
                     existing.customLabel = member.customLabel
                 }
                 existing.displayName = member.displayName
-                existing.hostAddress = member.hostAddress
-                existing.port = member.port
+                if !existing.isOnline, !InterfaceClassifier.isLoopbackAddress(member.hostAddress) {
+                    existing.hostAddress = member.hostAddress
+                    existing.port = member.port
+                }
                 nodesByID[member.nodeID] = existing
             } else {
                 nodesByID[member.nodeID] = member.toOfflineFleetNode()

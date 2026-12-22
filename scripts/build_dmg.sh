@@ -10,13 +10,15 @@ DMG_PATH="$DIST_DIR/OpsDeck.dmg"
 echo "=== Building standalone native mlx-swift OpsDeck release binary (-j 2 to respect swap cap) ==="
 cd "$ROOT_DIR"
 swift build -c release -j 2 --product OpsDeckApp
+swift build -c release -j 2 --product opsdeckctl
 
 BIN_DIR="$(swift build -c release --show-bin-path)"
 rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH" "$DMG_PATH.sha256"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
 cp "$BIN_DIR/OpsDeckApp" "$APP_DIR/Contents/MacOS/OpsDeck"
-chmod +x "$APP_DIR/Contents/MacOS/OpsDeck"
+cp "$BIN_DIR/opsdeckctl" "$APP_DIR/Contents/MacOS/opsdeckctl"
+chmod +x "$APP_DIR/Contents/MacOS/OpsDeck" "$APP_DIR/Contents/MacOS/opsdeckctl"
 
 echo "=== Bundling native mlx-swift Metal shader library (mlx.metallib / Cmlx bundle) ==="
 METALLIB_FOUND=0
@@ -120,6 +122,7 @@ fi
 echo "Bundled AppIcon.icns ($(ls -lh "$APP_DIR/Contents/Resources/AppIcon.icns" | awk '{print $5}'))"
 
 echo "=== Ad-hoc codesigning OpsDeck.app (zero password prompts) ==="
+codesign --force --sign - --identifier com.opsdeck.ctl "$APP_DIR/Contents/MacOS/opsdeckctl"
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 

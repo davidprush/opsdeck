@@ -1,0 +1,243 @@
+import Foundation
+import CryptoKit
+
+public struct PersistedIdentityRecord: Codable, Equatable, Sendable {
+    public var nodeID: String
+    public var privateKeyBase64: String
+
+    public init(nodeID: String, privateKeyBase64: String) {
+        self.nodeID = nodeID
+        self.privateKeyBase64 = privateKeyBase64
+    }
+}
+
+public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var displayName: String
+    public var customLabel: String?
+    public var chipName: String
+    public var coreSummary: String
+    public var hardwareSummary: String
+    public var memoryTotalGB: Double
+    public var hostAddress: String
+    public var port: UInt16
+    public var linkType: LinkType
+    public var linkDetail: String
+    public var tlsFingerprint: String
+    public var publicKeyBase64: String
+    public var fleetPSK: String
+    public var lastSeen: Date
+
+    public init(
+        id: String,
+        displayName: String,
+        customLabel: String? = nil,
+        chipName: String,
+        coreSummary: String = "",
+        hardwareSummary: String = "",
+        memoryTotalGB: Double,
+        hostAddress: String,
+        port: UInt16,
+        linkType: LinkType,
+        linkDetail: String = "",
+        tlsFingerprint: String,
+        publicKeyBase64: String,
+        fleetPSK: String,
+        lastSeen: Date = Date()
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.customLabel = customLabel
+        self.chipName = chipName
+        self.coreSummary = coreSummary
+        self.hardwareSummary = hardwareSummary
+        self.memoryTotalGB = memoryTotalGB
+        self.hostAddress = hostAddress
+        self.port = port
+        self.linkType = linkType
+        self.linkDetail = linkDetail
+        self.tlsFingerprint = tlsFingerprint
+        self.publicKeyBase64 = publicKeyBase64
+        self.fleetPSK = fleetPSK
+        self.lastSeen = lastSeen
+    }
+
+    public init(node: FleetNode, fleetPSK: String) {
+        self.id = node.id
+        self.displayName = node.displayName
+        self.customLabel = node.customLabel
+        self.chipName = node.chipName
+        self.coreSummary = node.coreSummary
+        self.hardwareSummary = node.hardwareSummary
+        self.memoryTotalGB = node.memoryTotalGB
+        self.hostAddress = node.hostAddress
+        self.port = node.port
+        self.linkType = node.linkType
+        self.linkDetail = node.linkDetail
+        self.tlsFingerprint = node.tlsFingerprint
+        self.publicKeyBase64 = node.publicKeyBase64
+        self.fleetPSK = fleetPSK
+        self.lastSeen = node.lastSeen
+    }
+
+    public func toOfflineFleetNode() -> FleetNode {
+        FleetNode(
+            id: id,
+            displayName: displayName,
+            customLabel: customLabel,
+            chipName: chipName,
+            coreSummary: coreSummary,
+            hardwareSummary: hardwareSummary,
+            memoryTotalGB: memoryTotalGB,
+            hostAddress: hostAddress,
+            port: port,
+            linkType: linkType,
+            linkDetail: linkDetail,
+            linkRTTMs: 0,
+            tlsFingerprint: tlsFingerprint,
+            publicKeyBase64: publicKeyBase64,
+            isLocal: false,
+            reachability: .unavailable,
+            consecutiveMisses: OpsDeckConstants.missThresholdForOffline,
+            lastSeen: lastSeen,
+            telemetry: NodeTelemetrySnapshot(ramTotalGB: memoryTotalGB)
+        )
+    }
+}
+
+public struct PersistedRoleRecord: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+    public var roleClassRaw: String
+    public var notes: String
+
+    public init(id: String, name: String, roleClassRaw: String, notes: String = "") {
+        self.id = id
+        self.name = name
+        self.roleClassRaw = roleClassRaw
+        self.notes = notes
+    }
+}
+
+public struct PersistedFleetState: Codable, Equatable, Sendable {
+    public var schemaVersion: Int
+    public var identity: PersistedIdentityRecord?
+    public var localCustomLabel: String?
+    public var fleetPSK: String
+    public var fleetEpoch: UInt64
+    public var peers: [PersistedPeerRecord]
+    public var unenrolledPeerIDs: [String]
+    public var roles: [PersistedRoleRecord]
+    public var roleAssignments: [String: [String]]
+    public var themeModeRaw: String
+    public var showHiveDeckTile: Bool
+
+    public init(
+        schemaVersion: Int = 1,
+        identity: PersistedIdentityRecord? = nil,
+        localCustomLabel: String? = nil,
+        fleetPSK: String = PairingCodeAuth.generateFleetPSK(),
+        fleetEpoch: UInt64 = 1,
+        peers: [PersistedPeerRecord] = [],
+        unenrolledPeerIDs: [String] = [],
+        roles: [PersistedRoleRecord] = [],
+        roleAssignments: [String: [String]] = [:],
+        themeModeRaw: String = "SLATE",
+        showHiveDeckTile: Bool = true
+    ) {
+        self.schemaVersion = schemaVersion
+        self.identity = identity
+        self.localCustomLabel = localCustomLabel
+        self.fleetPSK = fleetPSK
+        self.fleetEpoch = fleetEpoch
+        self.peers = peers
+        self.unenrolledPeerIDs = unenrolledPeerIDs
+        self.roles = roles
+        self.roleAssignments = roleAssignments
+        self.themeModeRaw = themeModeRaw
+        self.showHiveDeckTile = showHiveDeckTile
+    }
+}
+
+public final class FleetPersistenceStore: @unchecked Sendable {
+    public let fileURL: URL
+    private let lock = NSLock()
+
+    public init(directoryURL: URL? = nil, fileName: String = "fleet-state.json") {
+        if let dir = directoryURL {
+            self.fileURL = dir.appendingPathComponent(fileName)
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            self.fileURL = appSupport.appendingPathComponent("OpsDeck", isDirectory: true).appendingPathComponent(fileName)
+        }
+    }
+
+    public func load() -> PersistedFleetState {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: fileURL) else {
+            return PersistedFleetState()
+        }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode(PersistedFleetState.self, from: data)) ?? PersistedFleetState()
+    }
+
+    public func save(_ state: PersistedFleetState) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let dir = fileURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(state)
+        let tmpURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).tmp.\(UUID().uuidString)")
+        try data.write(to: tmpURL, options: .atomic)
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            _ = try FileManager.default.replaceItemAt(fileURL, withItemAt: tmpURL)
+        } else {
+            try FileManager.default.moveItem(at: tmpURL, to: fileURL)
+        }
+    }
+
+    public func loadOrCreateIdentity() -> NodeIdentity {
+        var state = load()
+        if let rec = state.identity,
+           let raw = Data(base64Encoded: rec.privateKeyBase64),
+           let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) {
+            return NodeIdentity(nodeID: rec.nodeID, signer: key)
+        }
+        let fresh = NodeIdentity()
+        state.identity = PersistedIdentityRecord(
+            nodeID: fresh.nodeID,
+            privateKeyBase64: fresh.signer.rawRepresentation.base64EncodedString()
+        )
+        try? save(state)
+        return fresh
+    }
+
+    /// Resets remote peers, roles, and assignments while strictly preserving the local node identity invariant.
+    public func resetLocalFleet() throws -> PersistedFleetState {
+        var state = load()
+        let preservedIdentity = state.identity
+        let preservedTheme = state.themeModeRaw
+        let preservedTile = state.showHiveDeckTile
+        state = PersistedFleetState(
+            schemaVersion: 1,
+            identity: preservedIdentity,
+            localCustomLabel: nil,
+            fleetPSK: PairingCodeAuth.generateFleetPSK(),
+            fleetEpoch: 1,
+            peers: [],
+            unenrolledPeerIDs: [],
+            roles: [],
+            roleAssignments: [:],
+            themeModeRaw: preservedTheme,
+            showHiveDeckTile: preservedTile
+        )
+        try save(state)
+        return state
+    }
+}

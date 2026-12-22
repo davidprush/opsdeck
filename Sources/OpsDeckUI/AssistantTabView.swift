@@ -97,7 +97,7 @@ public struct AssistantTabView: View {
         let pressured = vm.nodes.filter { $0.isOnline && ($0.telemetry.ramUsageRatio >= 0.85 || $0.telemetry.swapUsedGB >= 0.5) }.count
         return VStack(alignment: .leading, spacing: m.s(7)) {
             DeckSectionLabel(text: "WHAT LEADS TO A HINT", color: p.textSecondary, size: m.f(10.5))
-            checkRow("Roles held by an unavailable Mac", vm.heldRoles.count, m: m, p: p)
+            checkRow("Roles only on an unavailable Mac", vm.rolePlan.heldOnlyOffline(in: vm.nodes).count, m: m, p: p)
             checkRow("Roles with no Mac yet", unassigned, m: m, p: p)
             checkRow("Macs low on memory", pressured, m: m, p: p)
         }

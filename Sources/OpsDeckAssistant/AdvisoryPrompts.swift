@@ -26,6 +26,8 @@ enum AdvisoryPrompts {
     private static let maximumLength = 190
     private static let exampleNames = ["Desk Mac", "Field Mac", "Lab Mac", "Tower Mac", "Print server", "Build runner", "Photo library", "PRINTERS"]
     private static let speculation = ["risk", "failure", "significant", "crash", "unresponsive", "may ", "might", "could"]
+    /// Wording that overstates a held role. The roles stay in the plan until someone moves them.
+    private static let overstatements = ["waiting", "new mac", "new home"]
 
     // MARK: Hints
 
@@ -44,7 +46,8 @@ enum AdvisoryPrompts {
             guard let target = node(targetID) else { return nil }
             return placement(role: role(roleID), source: nil, sourceNote: "", target: target, nodes: nodes)
         case nil:
-            return overviewOfRoles(count: rolePlan.roles.count)
+            if rolePlan.roles.isEmpty { return firstRole() }
+            return hint.id == RolePlacementHint.balancedID ? noMoves(roleCount: rolePlan.roles.count) : nil
         default:
             return nil
         }
@@ -91,35 +94,43 @@ enum AdvisoryPrompts {
         )
     }
 
-    private static func overviewOfRoles(count: Int) -> AdvisoryPrompt {
-        let system = "You write one short, friendly sentence for a Mac fleet app. State the facts given and nothing else."
-        if count == 0 {
-            let facts = "Fleet roles defined: none\nWhere to define one: the ROLES tab"
-            return AdvisoryPrompt(
-                prompt: AssistantPrompt(
-                    system: system,
-                    examples: [.init(user: "Printers added: none\nWhere to add one: the PRINTERS tab",
-                                     answer: "No printers are added yet, so open the PRINTERS tab to add your first one.")],
-                    user: facts
-                ),
-                check: { text in
-                    if let problem = commonProblem(text, facts: facts, names: []) { return problem }
-                    return text.contains("ROLES tab") ? nil : "ROLES tab not named"
-                }
-            )
-        }
-        let facts = "Fleet roles defined: \(count)\nRoles needing a new Mac: none"
+    private static let overviewSystem = "You write one short, friendly sentence for a Mac fleet app. State the facts given and nothing else."
+
+    private static func firstRole() -> AdvisoryPrompt {
+        let facts = "Fleet roles defined: none\nWhere to define one: the ROLES tab"
         return AdvisoryPrompt(
             prompt: AssistantPrompt(
-                system: system,
-                examples: [.init(user: "Printers added: 4\nPrinters needing attention: none",
-                                 answer: "All 4 printers are set up and none needs attention.")],
+                system: overviewSystem,
+                examples: [.init(user: "Printers added: none\nWhere to add one: the PRINTERS tab",
+                                 answer: "No printers are added yet, so open the PRINTERS tab to add your first one.")],
+                user: facts
+            ),
+            check: { text in
+                if let problem = commonProblem(text, facts: facts, names: []) { return problem }
+                return text.contains("ROLES tab") ? nil : "ROLES tab not named"
+            }
+        )
+    }
+
+    private static func noMoves(roleCount: Int) -> AdvisoryPrompt {
+        let facts = "Fleet roles on an online Mac: \(roleCount) of \(roleCount)\nRole moves to suggest: none"
+        return AdvisoryPrompt(
+            prompt: AssistantPrompt(
+                system: overviewSystem,
+                examples: [
+                    .init(user: "Printers on a working network: 4 of 4\nPrinter repairs to suggest: none",
+                          answer: "4 of 4 printers are on a working network, so no printer repairs are suggested."),
+                    .init(user: "Printers on a working network: 1 of 1\nPrinter repairs to suggest: none",
+                          answer: "1 of 1 printer is on a working network, so no printer repairs are suggested.")
+                ],
                 user: facts
             ),
             check: { text in
                 if let problem = commonProblem(text, facts: facts, names: []) { return problem }
                 let lower = text.lowercased()
-                return lower.contains("role") && (lower.contains("none") || lower.contains("no ")) ? nil : "role status not stated"
+                guard lower.contains("\(roleCount) of \(roleCount)"), lower.contains("role"), lower.contains("online") else { return "role status not stated" }
+                if lower.contains("printer") || lower.contains("not on") || lower.contains("offline") { return "wrong role status" }
+                return lower.contains("no role moves") || lower.contains("no moves") ? nil : "moves not ruled out"
             }
         )
     }
@@ -133,10 +144,17 @@ enum AdvisoryPrompts {
         let attention = order.flatMap { level in levels.filter { $0.1 == level } }.prefix(maximumSummaryMacs)
         let healthy = levels.filter { $0.1 == .healthy }.map { oneLine($0.0.effectiveName) }
         let names = nodes.map { oneLine($0.effectiveName) }
+        let heldOnlyOffline = rolePlan.heldOnlyOffline(in: nodes)
+        let target = OpsDeckAssistantEngine.bestOnlineCandidate(from: nodes, rolePlan: rolePlan).map { oneLine($0.effectiveName) }
         return [overview(online: nodes.filter(\.isOnline).count, total: nodes.count, healthy: healthy, names: names)]
             + attention.map { node, level in
                 level == .unavailable
-                    ? unavailable(node, roles: rolePlan.roles(on: node.id).map { oneLine($0.name) }, names: names)
+                    ? unavailable(
+                        node,
+                        roles: rolePlan.roles(on: node.id).map { oneLine($0.name) },
+                        movable: heldOnlyOffline.filter { $0.offlineNodeID == node.id }.map { oneLine($0.role.name) },
+                        target: target, names: names
+                    )
                     : pressure(node, level: level, names: names)
             }
     }
@@ -172,28 +190,45 @@ enum AdvisoryPrompts {
         )
     }
 
-    private static func unavailable(_ node: FleetNode, roles: [String], names: [String]) -> AdvisoryPrompt {
+    /// `movable` lists the roles that no online Mac has. The rest are copies, and are never offered for a move.
+    private static func unavailable(_ node: FleetNode, roles: [String], movable: [String], target: String?, names: [String]) -> AdvisoryPrompt {
         let name = oneLine(node.effectiveName)
-        let facts = "Mac: \(name)\nStatus: unavailable\nRoles waiting for a new Mac: \(roles.isEmpty ? "none" : roles.joined(separator: ", "))"
-        let examples: [AssistantPrompt.Example]
-        if roles.isEmpty {
-            examples = [.init(user: "Mac: Tower Mac\nStatus: unavailable\nRoles waiting for a new Mac: none",
-                              answer: "Tower Mac is unavailable, but it holds no roles.")]
-        } else if roles.count == 1 {
-            examples = [.init(user: "Mac: Lab Mac\nStatus: unavailable\nRoles waiting for a new Mac: Print server",
-                              answer: "Lab Mac is unavailable, so its role Print server is waiting for a new Mac.")]
+        let status = "Mac: \(name)\nStatus: unavailable\n"
+        let named = movable.isEmpty ? roles : movable
+        let isOne = named.count == 1
+        let exampleRoles = isOne ? "Print server" : "Print server, Build runner"
+        let exampleSubject = isOne ? "its role Print server is" : "its roles Print server and Build runner are"
+        let exampleStatus = "Mac: Lab Mac\nStatus: unavailable\n"
+        let facts: String
+        let example: AssistantPrompt.Example
+        let required: [String]
+        if named.isEmpty {
+            facts = status + "Roles held: none"
+            example = .init(user: "Mac: Tower Mac\nStatus: unavailable\nRoles held: none", answer: "Tower Mac is unavailable, but it holds no roles.")
+            required = ["no roles"]
+        } else if movable.isEmpty {
+            facts = status + "Roles also on an online Mac: \(named.joined(separator: ", "))"
+            example = .init(user: exampleStatus + "Roles also on an online Mac: \(exampleRoles)",
+                            answer: "Lab Mac is unavailable, but \(exampleSubject) also on an online Mac.")
+            required = named + ["also on an online Mac"]
+        } else if let target {
+            facts = status + "Roles held: \(named.joined(separator: ", "))\nCan be planned onto: \(target)"
+            example = .init(user: exampleStatus + "Roles held: \(exampleRoles)\nCan be planned onto: Tower Mac",
+                            answer: "Lab Mac is unavailable, and \(exampleSubject) held and can be planned onto Tower Mac.")
+            required = named + ["held", "can be planned onto \(target)"]
         } else {
-            examples = [.init(user: "Mac: Lab Mac\nStatus: unavailable\nRoles waiting for a new Mac: Print server, Build runner",
-                              answer: "Lab Mac is unavailable, so its roles Print server and Build runner are waiting for a new Mac.")]
+            facts = status + "Roles held: \(named.joined(separator: ", "))"
+            example = .init(user: exampleStatus + "Roles held: \(exampleRoles)", answer: "Lab Mac is unavailable, and \(exampleSubject) held.")
+            required = named + ["held"]
         }
         return AdvisoryPrompt(
-            prompt: AssistantPrompt(system: summarySystem, examples: examples, user: facts),
+            prompt: AssistantPrompt(system: summarySystem, examples: [example], user: facts),
             check: { text in
                 if let problem = commonProblem(text, facts: facts, names: names) { return problem }
-                guard text.contains(name), text.contains("unavailable") else { return "unavailable Mac not named" }
-                if roles.isEmpty { return text.contains("no roles") ? nil : "role status not stated" }
-                if text.contains("no roles") { return "held roles denied" }
-                return roles.allSatisfy { text.contains($0) } ? nil : "held roles not named"
+                guard text.contains("\(name) is unavailable") else { return "unavailable Mac not named" }
+                if !named.isEmpty, text.contains("no roles") { return "held roles denied" }
+                if movable.isEmpty, text.contains("planned") || text.lowercased().contains("move") { return "a copy is offered for a move" }
+                return required.allSatisfy { text.contains($0) } ? nil : "role status not stated"
             }
         )
     }
@@ -248,6 +283,7 @@ enum AdvisoryPrompts {
         let lower = text.lowercased()
         let lowerFacts = facts.lowercased()
         if speculation.contains(where: { lower.contains($0) && !lowerFacts.contains($0) }) { return "speculation" }
+        if overstatements.contains(where: { lower.contains($0) && !lowerFacts.contains($0) }) { return "a held role is overstated" }
         return nil
     }
 

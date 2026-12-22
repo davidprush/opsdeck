@@ -31,6 +31,8 @@ public struct RolePlacementHint: Equatable, Identifiable, Sendable {
         self.source = source
     }
 
+    static let balancedID = "balanced"
+
     /// The model writes a complete sentence. Rule text is a headline plus its reason.
     public var sentence: String {
         source == .mlx ? rationale : "\(headline). \(rationale)"
@@ -90,12 +92,13 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
     ) -> AssistantAdvisoryReport {
         let onlineNodes = nodes.filter(\.isOnline)
         let offlineNodes = nodes.filter { !$0.isOnline }
-        let heldItems = rolePlan.heldRoles(in: nodes)
+        let heldItems = rolePlan.heldOnlyOffline(in: nodes)
+        let bestTarget = Self.bestOnlineCandidate(from: nodes, rolePlan: rolePlan)
 
         var hints: [RolePlacementHint] = []
 
-        // 1. Prioritize held roles on unavailable Macs
-        if let bestTarget = bestOnlineCandidate(from: onlineNodes, rolePlan: rolePlan) {
+        // 1. Prioritize roles that only an unavailable Mac holds
+        if let bestTarget {
             for item in heldItems {
                 let freeGB = Int(bestTarget.telemetry.ramFreeGB.rounded())
                 let linkNote = bestTarget.linkType == .thunderbolt ? "and is on Thunderbolt" : "via \(bestTarget.linkType.badgeLabel)"
@@ -113,7 +116,7 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
         }
 
         // 2. Check for unassigned roles
-        if let bestTarget = bestOnlineCandidate(from: onlineNodes, rolePlan: rolePlan) {
+        if let bestTarget {
             for role in rolePlan.roles where (rolePlan.assignments[role.id] ?? []).isEmpty {
                 let freeGB = Int(bestTarget.telemetry.ramFreeGB.rounded())
                 hints.append(RolePlacementHint(
@@ -149,11 +152,19 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
                     rationale: "OpsDeck ships with no predefined roles. Open the ROLES tab to define service, pinned, client, capability, or label roles.",
                     suggestedAction: nil
                 ))
-            } else {
+            } else if onlineNodes.isEmpty {
                 hints.append(RolePlacementHint(
-                    id: "balanced",
-                    headline: "Role plan looks balanced",
-                    rationale: "All \(rolePlan.roles.count) roles are assigned on online Macs with healthy headroom.",
+                    id: "no-online-mac",
+                    headline: "No Mac is online",
+                    rationale: "Roles can be planned again once a Mac is online.",
+                    suggestedAction: nil
+                ))
+            } else {
+                let count = rolePlan.roles.count
+                hints.append(RolePlacementHint(
+                    id: RolePlacementHint.balancedID,
+                    headline: "No role moves suggested",
+                    rationale: count == 1 ? "The 1 fleet role is on an online Mac." : "All \(count) fleet roles are on an online Mac.",
                     suggestedAction: nil
                 ))
             }
@@ -163,9 +174,10 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
             nodes: nodes,
             onlineNodes: onlineNodes,
             offlineNodes: offlineNodes,
+            rolePlan: rolePlan,
             heldItems: heldItems,
             alerts: alerts,
-            bestTarget: bestOnlineCandidate(from: onlineNodes, rolePlan: rolePlan)
+            bestTarget: bestTarget
         )
 
         return AssistantAdvisoryReport(metalDeviceName: detectMetalDevice(), hints: hints, healthSummary: summary)
@@ -232,16 +244,15 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
 
     private static let maximumAttempts = 4
 
-    private func bestOnlineCandidate(from onlineNodes: [FleetNode], rolePlan: RolePlanSnapshot) -> FleetNode? {
-        guard !onlineNodes.isEmpty else { return nil }
-        return onlineNodes.max { a, b in
+    static func bestOnlineCandidate(from nodes: [FleetNode], rolePlan: RolePlanSnapshot) -> FleetNode? {
+        nodes.filter(\.isOnline).max { a, b in
             let scoreA = candidateScore(a, roleCount: rolePlan.roles(on: a.id).count)
             let scoreB = candidateScore(b, roleCount: rolePlan.roles(on: b.id).count)
             return scoreA < scoreB
         }
     }
 
-    private func candidateScore(_ node: FleetNode, roleCount: Int) -> Double {
+    private static func candidateScore(_ node: FleetNode, roleCount: Int) -> Double {
         let ramScore = node.telemetry.ramFreeGB * 1.2
         let linkBonus: Double = node.linkType == .thunderbolt ? 15 : (node.linkType == .ethernet ? 8 : 0)
         let swapPenalty = node.telemetry.swapUsedGB * 20
@@ -249,10 +260,16 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
         return ramScore + linkBonus - swapPenalty - rolePenalty
     }
 
+    private static func nameList(_ names: [String]) -> String {
+        guard names.count > 3 else { return names.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))) }
+        return names.prefix(2).joined(separator: ", ") + " and \(names.count - 2) others"
+    }
+
     private func buildHealthSummary(
         nodes: [FleetNode],
         onlineNodes: [FleetNode],
         offlineNodes: [FleetNode],
+        rolePlan: RolePlanSnapshot,
         heldItems: [HeldRoleItem],
         alerts: [FleetAlert],
         bestTarget: FleetNode?
@@ -263,11 +280,16 @@ public final class OpsDeckAssistantEngine: @unchecked Sendable {
             let local = nodes[0]
             return "1 local Mac online (\(local.effectiveName), \(Int(local.telemetry.ramFreeGB.rounded())) GB free). Pair additional Macs with a 6-digit code to plan fleet roles."
         }
-        if let offline = offlineNodes.first {
+        if let offline = offlineNodes.first(where: { node in heldItems.contains { $0.offlineNodeID == node.id } }) ?? offlineNodes.first {
             let offlineHeld = heldItems.filter { $0.offlineNodeID == offline.id }
+            let intro = "\(online) of \(total) Macs online. \(offline.effectiveName) has been unavailable for \(offline.lastSeenLabel().replacingOccurrences(of: " ago", with: ""))"
             if !offlineHeld.isEmpty, let target = bestTarget {
-                let names = offlineHeld.prefix(2).map(\.role.name).joined(separator: " and ")
-                return "\(online) of \(total) Macs online. \(offline.effectiveName) has been unavailable for \(offline.lastSeenLabel().replacingOccurrences(of: " ago", with: "")); its \(names) roles are held and can be planned onto \(target.effectiveName)."
+                let isOne = offlineHeld.count == 1
+                return "\(intro); its \(Self.nameList(offlineHeld.map(\.role.name))) \(isOne ? "role is" : "roles are") held and can be planned onto \(target.effectiveName)."
+            }
+            let copies = rolePlan.roles(on: offline.id).map(\.name)
+            if !copies.isEmpty, offlineHeld.isEmpty {
+                return "\(intro); its \(Self.nameList(copies)) \(copies.count == 1 ? "role is" : "roles are") also on an online Mac."
             }
             return "\(online) of \(total) Macs online. \(offline.effectiveName) is unavailable (last seen \(offline.lastSeenLabel())). The app remains fully usable."
         }

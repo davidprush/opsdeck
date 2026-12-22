@@ -33,6 +33,12 @@ public struct RolePlanSnapshot: Codable, Equatable, Sendable {
         }
         return items
     }
+
+    /// Held roles with no online Mac. A role that an online Mac also has is a copy, so it needs no move.
+    public func heldOnlyOffline(in nodes: [FleetNode]) -> [HeldRoleItem] {
+        let onlineIDs = Set(nodes.filter(\.isOnline).map(\.id))
+        return heldRoles(in: nodes).filter { onlineIDs.isDisjoint(with: nodeIDs(for: $0.role.id)) }
+    }
 }
 
 public struct RolePlanOutcome: Equatable, Sendable {

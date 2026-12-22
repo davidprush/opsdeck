@@ -4,6 +4,7 @@ import Foundation
 @testable import OpsDeckRoles
 @testable import OpsDeckHealth
 @testable import OpsDeckAssistant
+@testable import OpsDeckUI
 
 /// Answers with fixed text, an error, or nothing for a long time.
 private struct StubRuntime: AssistantTextRuntime {
@@ -73,6 +74,8 @@ struct AssistantTests {
         #expect(summary.count == 3) // the fleet, the unavailable Mac and the Mac on watch
         #expect(summary[0].check("3 of 3 Macs are online, and Mac Studio is healthy.") != nil)
         #expect(summary[1].check("MacBook Air is unavailable, but it holds no roles.") != nil)
+        #expect(summary[1].check("MacBook Air is unavailable, and its roles Library host and App host are held and can be planned onto Mac Studio.") == nil)
+        #expect(summary[1].check("MacBook Air is unavailable, so its roles Library host and App host are waiting for a new Mac.") != nil)
 
         // Only the hints pass, so only the hints are labelled as model text.
         let mixed = try await OpsDeckAssistantEngine().writeWithModel(
@@ -149,6 +152,92 @@ struct AssistantTests {
         await #expect(throws: (any Error).self) {
             try await OpsDeckAssistantEngine().writeWithModel(model, report: rules, nodes: nodes, rolePlan: plan, runtime: WorkerTextRuntime(executable: Self.appBinary))
         }
+    }
+
+    /// Everything the Assistant can show or tell the model for a fleet.
+    private func allText(_ report: AssistantAdvisoryReport, nodes: [FleetNode], rolePlan: RolePlanSnapshot) -> String {
+        let prompts = report.hints.compactMap { AdvisoryPrompts.hint($0, nodes: nodes, rolePlan: rolePlan) }
+            + AdvisoryPrompts.summary(nodes: nodes, rolePlan: rolePlan)
+        let asked = prompts.flatMap { [$0.prompt.system, $0.prompt.user] + $0.prompt.examples.flatMap { [$0.user, $0.answer] } }
+        return (report.hints.map(\.sentence) + [report.healthSummary] + asked).joined(separator: "\n").lowercased()
+    }
+
+    @MainActor
+    private func demoFleet(_ assistant: AdvisoryCoordinator) -> (vm: OpsDeckViewModel, state: URL) {
+        let state = FileManager.default.temporaryDirectory.appendingPathComponent("opsdeck-demo-\(UUID().uuidString)")
+        return (OpsDeckViewModel(useFixture: true, stateDirectory: state, assistant: assistant), state)
+    }
+
+    private func expectNoDemoMoves(_ report: AssistantAdvisoryReport) {
+        #expect(report.hints.allSatisfy { $0.suggestedAction == nil })
+        for hint in report.hints {
+            #expect(!hint.sentence.contains("Library host") && !hint.sentence.contains("App host"))
+        }
+        #expect(report.healthSummary.contains("Library host") && report.healthSummary.contains("App host"))
+        #expect(report.healthSummary.contains("also on an online Mac") && !report.healthSummary.contains("planned"))
+    }
+
+    @Test("The demo fleet proposes no move for Library host or App host in built-in text")
+    @MainActor
+    func testDemoFleetFallback() async {
+        let coordinator = AdvisoryCoordinator(findModel: { nil })
+        let (vm, state) = demoFleet(coordinator)
+        defer { try? FileManager.default.removeItem(at: state) }
+        await settle(coordinator)
+        guard let report = vm.advisory else { Issue.record("no report"); return }
+        #expect(vm.heldRoles.count == 2)
+        #expect(vm.rolePlan.heldOnlyOffline(in: vm.nodes).isEmpty)
+        #expect(report.generation == nil)
+        expectNoDemoMoves(report)
+        #expect(!allText(report, nodes: vm.nodes, rolePlan: vm.rolePlan).contains("waiting for"))
+        print("DEMO FALLBACK hints: \(report.hints.map(\.sentence)) summary: \(report.healthSummary)")
+        #expect(vm.fleetBanner.label == "FLEET: 1 WATCH · 1 UNAVAILABLE")
+    }
+
+    @Test("A role is offered for a move only when no online Mac has it, in both writers")
+    func testCopiesAndHeldRoles() {
+        let engine = OpsDeckAssistantEngine()
+        // Library host has a copy on the MacBook Pro. App host is only on the unavailable Mac.
+        let mixed = RolePlanSnapshot(roles: plan.roles, assignments: ["lib": ["p", "a"], "app": ["a"]])
+        let report = engine.generateAdvisory(nodes: nodes, rolePlan: mixed, alerts: [])
+        #expect(report.hints.map(\.suggestedAction) == [.moveHeld(roleID: "app", fromOfflineNodeID: "a", toOnlineNodeID: "s")])
+        #expect(report.healthSummary.contains("its App host role is held and can be planned onto Mac Studio"))
+        let facts = AdvisoryPrompts.summary(nodes: nodes, rolePlan: mixed)[1].prompt.user
+        #expect(facts.contains("Roles held: App host") && !facts.contains("Library host"))
+
+        // No fleet shape brings the old phrase back, in built-in text, prompt facts or examples.
+        let holders: [[String]] = [[], ["a"], ["p"], ["p", "a"]]
+        for lib in holders {
+            for app in holders {
+                for fleet in [nodes, [nodes[0], nodes[2]], [nodes[2]], [nodes[0]]] {
+                    let plan = RolePlanSnapshot(roles: self.plan.roles, assignments: ["lib": lib, "app": app])
+                    let report = engine.generateAdvisory(nodes: fleet, rolePlan: plan, alerts: [])
+                    let text = allText(report, nodes: fleet, rolePlan: plan)
+                    #expect(!text.contains("waiting for") && !text.contains("new mac"))
+                }
+            }
+        }
+
+        let copies = RolePlanSnapshot(roles: plan.roles, assignments: ["lib": ["s", "a"], "app": ["p", "a"]])
+        let check = AdvisoryPrompts.summary(nodes: nodes, rolePlan: copies)[1].check
+        #expect(check("MacBook Air is unavailable, but its roles Library host and App host are also on an online Mac.") == nil)
+        #expect(check("MacBook Air is unavailable, and its roles Library host and App host are held and can be planned onto Mac Studio.") != nil)
+    }
+
+    @Test("A cached MLX model describes the demo fleet without proposing a move",
+          .enabled(if: LocalMLXModelLocator.find() != nil && hasAppBinary, "No MLX model is cached on this Mac"))
+    @MainActor
+    func testDemoFleetGeneration() async throws {
+        let coordinator = AdvisoryCoordinator(runtime: WorkerTextRuntime(executable: Self.appBinary))
+        let (vm, state) = demoFleet(coordinator)
+        defer { try? FileManager.default.removeItem(at: state) }
+        await settle(coordinator, seconds: 90)
+        let report = try #require(vm.advisory)
+        print("DEMO MLX hints: \(report.hints.map(\.sentence)) summary: \(report.healthSummary)")
+        #expect(report.isAllMLX, "status: \(coordinator.status)")
+        expectNoDemoMoves(report)
+        #expect(!allText(report, nodes: vm.nodes, rolePlan: vm.rolePlan).contains("waiting for"))
+        #expect(coordinator.footer.hasPrefix("On-device MLX ("))
     }
 
     @Test("A cached MLX model writes the hints and summary on device",

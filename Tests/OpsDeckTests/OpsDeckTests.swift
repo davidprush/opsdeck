@@ -6,6 +6,7 @@ import Testing
 @testable import OpsDeckRoles
 @testable import OpsDeckHealth
 @testable import OpsDeckAssistant
+@testable import OpsDeckUI
 
 @Suite("OpsDeck v1 Full Verification Suite")
 struct OpsDeckTests {
@@ -317,5 +318,31 @@ struct OpsDeckTests {
         let probed = try await svcB.probePeerStatus(node: outcome.node)
         #expect(Int(probed.telemetry.cpuPercent.rounded()) == 11)
         #expect(probed.rttMs > 0)
+    }
+
+    @Test("Layout metrics fit whole rows and stay legible at every supported window size")
+    func testDeckLayoutMetrics() {
+        // Content areas for 860x640, 1280x800 and 1440x900 windows.
+        let tight = DeckMetrics(contentSize: CGSize(width: 836, height: 540))
+        let medium = DeckMetrics(contentSize: CGSize(width: 1248, height: 680))
+        let large = DeckMetrics(contentSize: CGSize(width: 1408, height: 775))
+        #expect(tight.isTight)
+        #expect(!medium.isTight)
+        #expect(tight.scale < medium.scale && medium.scale < large.scale)
+        #expect(tight.f(11.5, floor: 10.5) >= 10.5)
+        #expect(DeckMetrics(scale: 0.1).scale == DeckMetrics.minimumScale)
+        #expect(DeckMetrics(scale: 9).scale == DeckMetrics.maximumScale)
+
+        // A feed only ever shows entries that fit completely.
+        let shown = DeckMetrics.wholeRows(available: 200, count: 20, rowHeight: 32)
+        #expect(shown == 6)
+        #expect(CGFloat(shown) * 32 <= 200)
+        #expect(DeckMetrics.wholeRows(available: 200, count: 3, rowHeight: 32) == 3)
+        #expect(DeckMetrics.wholeRows(available: 0, count: 3, rowHeight: 32) == 0)
+
+        // Rows stretch to fill the space, within their readable range.
+        #expect(DeckMetrics.rowHeight(available: 210, count: 7, spacing: 0, min: 16, max: 40) == 30)
+        #expect(DeckMetrics.rowHeight(available: 50, count: 7, spacing: 0, min: 16, max: 40) == 16)
+        #expect(DeckMetrics.rowHeight(available: 900, count: 2, spacing: 0, min: 16, max: 40) == 40)
     }
 }

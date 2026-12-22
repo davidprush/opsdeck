@@ -46,8 +46,8 @@ public struct OpsDeckPalette: Sendable {
                 border: Color(hex: 0x30363d),
                 borderStrong: Color(hex: 0x484f58),
                 textPrimary: Color(hex: 0xe6edf3),
-                textSecondary: Color(hex: 0x9da7b3),
-                textMuted: Color(hex: 0x6e7681),
+                textSecondary: Color(hex: 0xa9b3bf),
+                textMuted: Color(hex: 0x848d97),
                 blue: Color(hex: 0x4493f8),
                 green: Color(hex: 0x3fb950),
                 amber: Color(hex: 0xd29922),
@@ -64,8 +64,8 @@ public struct OpsDeckPalette: Sendable {
                 border: Color(hex: 0x1e3a5f),
                 borderStrong: Color(hex: 0x2d5a8e),
                 textPrimary: Color(hex: 0xebf5ff),
-                textSecondary: Color(hex: 0x8fb5d9),
-                textMuted: Color(hex: 0x5b7c9e),
+                textSecondary: Color(hex: 0x9dc0e0),
+                textMuted: Color(hex: 0x7397bb),
                 blue: Color(hex: 0x38bdf8),
                 green: Color(hex: 0x34d399),
                 amber: Color(hex: 0xfbbf24),
@@ -84,4 +84,11 @@ public extension Color {
         let b = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: alpha)
     }
+}
+
+public extension OpsDeckPalette {
+    /// Card detail lines: brighter than secondary text, softer than primary.
+    var textDetail: Color { textPrimary.opacity(0.88) }
+    /// Unfilled part of a meter.
+    var track: Color { borderStrong.opacity(0.45) }
 }

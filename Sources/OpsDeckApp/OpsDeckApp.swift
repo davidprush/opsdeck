@@ -110,6 +110,9 @@ struct OpsDeckApp: App {
             stateDirectory: stateDir,
             preferredPort: port
         )
+        if args.contains("--theme") {
+            model.themeMode = initialTheme // an explicit launch option wins over the saved theme
+        }
         _vm = State(initialValue: model)
         appDelegate.desiredSize = NSSize(width: width, height: height)
         appDelegate.snapshotPath = snapPath
@@ -119,7 +122,7 @@ struct OpsDeckApp: App {
     var body: some Scene {
         WindowGroup("OpsDeck") {
             OpsDeckRootView(vm: vm)
-                .frame(minWidth: 820, minHeight: 600)
+                .frame(minWidth: DeckMetrics.minimumWindow.width, minHeight: DeckMetrics.minimumWindow.height)
         }
         .windowStyle(.titleBar)
         .defaultSize(width: 1440, height: 900)

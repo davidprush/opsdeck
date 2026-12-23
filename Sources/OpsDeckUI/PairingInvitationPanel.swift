@@ -12,7 +12,7 @@ struct PairingInvitationPanel: View {
             HStack {
                 DeckSectionLabel(text: "LINK ADDITIONAL MACS", color: p.blue, size: m.f(10.5))
                 Spacer()
-                DeckPill(text: "6-DIGIT · TLS-PINNED", color: p.green, size: m.f(9, floor: 8))
+                DeckPill(text: "6-DIGIT · SIGNED KEY CHECK", color: p.green, size: m.f(9, floor: 8))
             }
             Text("OpsDeck ships with no built-in fleet. Pair any Apple Silicon Mac over Thunderbolt, Ethernet or Wi-Fi.")
                 .font(.system(size: m.f(13.5, floor: 11)))
@@ -45,7 +45,7 @@ struct PairingInvitationPanel: View {
 
             LinkAvailabilityRow(vm: vm, m: m)
 
-            Text("TLS fingerprint \(vm.localIdentity.formattedFingerprint)")
+            Text("Key fingerprint \(vm.localIdentity.formattedFingerprint)")
                 .font(.system(size: m.f(10.5, floor: 9.5), design: .monospaced))
                 .foregroundStyle(p.textSecondary)
                 .lineLimit(1)

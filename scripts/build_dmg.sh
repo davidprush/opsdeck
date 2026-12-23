@@ -75,7 +75,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>OpsDeck discovers and pairs nearby Apple Silicon Macs over Thunderbolt, Ethernet, or Wi-Fi using 6-digit TLS-pinned codes.</string>
+    <string>OpsDeck discovers and pairs nearby Apple Silicon Macs over Thunderbolt, Ethernet, or Wi-Fi using 6-digit codes checked against each Mac's signed identity key.</string>
     <key>NSBonjourServices</key>
     <array>
         <string>_opsdeck._tcp</string>

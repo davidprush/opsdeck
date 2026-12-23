@@ -29,6 +29,9 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
     public var lastSeen: Date
     /// Last reported headless state of this Mac. Optional, so state saved by an earlier build still loads.
     public var runsHeadless: Bool?
+    /// True only when runsHeadless came from a signed node-kind statement. Absent in state saved by 3c53d69,
+    /// whose saved kind was unsigned, so that saved kind is not restored.
+    public var kindVerified: Bool?
 
     public init(
         id: String,
@@ -46,7 +49,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         publicKeyBase64: String,
         fleetPSK: String,
         lastSeen: Date = Date(),
-        runsHeadless: Bool? = nil
+        runsHeadless: Bool? = nil,
+        kindVerified: Bool? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -64,6 +68,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.fleetPSK = fleetPSK
         self.lastSeen = lastSeen
         self.runsHeadless = runsHeadless
+        self.kindVerified = kindVerified
     }
 
     public init(node: FleetNode, fleetPSK: String) {
@@ -83,6 +88,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.fleetPSK = fleetPSK
         self.lastSeen = node.lastSeen
         self.runsHeadless = node.runsHeadless
+        self.kindVerified = node.kindVerified
     }
 
     public func toOfflineFleetNode() -> FleetNode {
@@ -106,7 +112,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
             consecutiveMisses: OpsDeckConstants.missThresholdForOffline,
             lastSeen: lastSeen,
             telemetry: NodeTelemetrySnapshot(ramTotalGB: memoryTotalGB),
-            runsHeadless: runsHeadless
+            runsHeadless: kindVerified == true ? runsHeadless : nil,
+            kindVerified: kindVerified == true ? true : nil
         )
     }
 }
@@ -166,10 +173,13 @@ public struct PersistedFleetState: Codable, Equatable, Sendable {
     // Optional, so that a state file from an earlier build still loads.
     public var pairingCode: String?
     public var undo: [PersistedUndoRecord]?
-    /// Macs that removed this Mac. Each one can undo that with its pinned identity.
+    /// Macs that removed this Mac. Each one can undo that with its paired identity.
     public var removedByPeers: [PersistedPeerRecord]?
     /// Restored Macs that have not confirmed the link again.
     public var pendingRelinkIDs: [String]?
+    /// For each Mac that joined by pairing: the Macs that were already linked here when it joined.
+    /// Its later rosters cannot remove, rename or restore those Macs, or change the roles they hold.
+    public var pairedProtectedIDs: [String: [String]]?
 
     public init(
         schemaVersion: Int = 1,

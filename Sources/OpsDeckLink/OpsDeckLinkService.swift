@@ -43,7 +43,7 @@ public enum OpsDeckPairingError: Error, LocalizedError, Sendable {
         case .invalidHostOrPort: return "Invalid host address or port."
         case .connectionFailed(let msg): return "Connection failed: \(msg)"
         case .rejected(let msg): return "Pairing rejected: \(msg)"
-        case .fingerprintMismatch: return "TLS fingerprint did not match the pinned identity."
+        case .fingerprintMismatch: return "Key fingerprint did not match the expected identity."
         case .invalidSignature: return "Peer signature verification failed."
         case .timeout: return "Peer connection timed out."
         }
@@ -62,8 +62,16 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         case rosterSync
         case rosterAck
         case unenrollNotice
+        /// The receiver's fresh nonce for an unenroll notice.
+        case unenrollChallenge
+        /// The sender's dedicated signed unenroll statement, bound to that nonce.
+        case unenrollConfirm
         case relinkRequest
         case relinkRejected
+        /// The receiver's fresh nonce for a relink request.
+        case relinkChallenge
+        /// The sender's dedicated signed relink statement, bound to that nonce.
+        case relinkConfirm
     }
 
     public var kind: Kind
@@ -86,6 +94,14 @@ public struct OpsDeckWireMessage: Codable, Sendable {
     /// "headless" when the sending Mac runs opsdeckctl serve, "windowed" for the OpsDeck app.
     /// Outside the signed status, so builds that do not know this field still verify each other.
     public var nodeKind: String?
+    /// The sender's node kind, signed by the sender on its own. The card trusts only this, never the unsigned nodeKind.
+    public var signedNodeKind: SignedStatusEnvelope<NodeKindStatement>?
+    /// Signature over this exchange's challenge nonce and both fingerprints. Older builds ignore it and do not send it.
+    public var pairingBinding: String?
+    /// The sender's signed unenroll statement. A signed status is never accepted in its place.
+    public var signedUnenroll: SignedStatusEnvelope<UnenrollStatement>?
+    /// The sender's signed relink statement. A signed roster is never accepted in its place.
+    public var signedRelink: SignedStatusEnvelope<RelinkStatement>?
 
     public init(
         kind: Kind,
@@ -105,7 +121,11 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         fleetPSK: String? = nil,
         signedStatus: SignedStatusEnvelope<NodeTelemetrySnapshot>? = nil,
         signedRoster: SignedStatusEnvelope<FleetRosterSnapshot>? = nil,
-        nodeKind: String? = nil
+        nodeKind: String? = nil,
+        signedNodeKind: SignedStatusEnvelope<NodeKindStatement>? = nil,
+        pairingBinding: String? = nil,
+        signedUnenroll: SignedStatusEnvelope<UnenrollStatement>? = nil,
+        signedRelink: SignedStatusEnvelope<RelinkStatement>? = nil
     ) {
         self.kind = kind
         self.nodeID = nodeID
@@ -125,11 +145,30 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         self.signedStatus = signedStatus
         self.signedRoster = signedRoster
         self.nodeKind = nodeKind
+        self.signedNodeKind = signedNodeKind
+        self.pairingBinding = pairingBinding
+        self.signedUnenroll = signedUnenroll
+        self.signedRelink = signedRelink
     }
 }
 
 extension FleetNode {
     /// Reads a reported node kind. Nil when the other Mac did not say, so an earlier value stays.
+    /// The kind a linked Mac confirmed with its own signature: true for headless, false for windowed.
+    /// Nil when the signed statement is missing, invalid, from another Mac or identity, or names an unknown kind.
+    /// The unsigned wire nodeKind is never used.
+    public static func verifiedHeadless(
+        from statement: SignedStatusEnvelope<NodeKindStatement>?,
+        peerID: String,
+        fingerprint: String
+    ) -> Bool? {
+        guard let statement,
+              statement.signerNodeID == peerID,
+              statement.verify(expectedFingerprint: fingerprint),
+              statement.payload.purpose == NodeKindStatement.expectedPurpose else { return nil }
+        return headlessFlag(fromReported: statement.payload.nodeKind)
+    }
+
     public static func headlessFlag(fromReported kind: String?) -> Bool? {
         switch kind {
         case NodeKind.headless.rawValue: return true
@@ -168,6 +207,9 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     public private(set) var listeningPort: UInt16
     public private(set) var pairingCode: String
     public var fleetPSK: String
+    /// TLS credential for this process, made on first use. Its certificate is bound to this node's Ed25519 identity.
+    private var tlsCredential: LinkTLSCredential?
+    private let tlsLock = NSLock()
     /// What runs this node. Reported to linked Macs so their fleet cards can label a headless node.
     public var nodeKind: NodeKind = .windowed
 
@@ -181,17 +223,25 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     public var rosterProvider: (@Sendable () -> FleetRosterSnapshot)?
     public var onPeerPaired: (@Sendable (PairedPeerOutcome) -> Void)?
     public var onRosterReceived: (@Sendable (SignedStatusEnvelope<FleetRosterSnapshot>) -> Void)?
-    public var onPeerUnenrolled: (@Sendable (String) -> Void)?
+    /// A linked Mac sent a signed unenroll notice. The controller accepts it only from that Mac's stored identity.
+    /// A linked Mac confirmed an unenroll with a dedicated statement bound to this receiver's nonce.
+    public var onPeerUnenrolled: (@Sendable (SignedStatusEnvelope<UnenrollStatement>) -> Void)?
     /// A Mac that removed this one undid that. Returns true when this Mac accepts the link again.
-    public var onRelinkRequested: (@Sendable (SignedStatusEnvelope<FleetRosterSnapshot>) async -> Bool)?
+    /// A Mac confirmed a relink with a dedicated statement bound to this receiver's nonce.
+    public var onRelinkRequested: (@Sendable (SignedStatusEnvelope<RelinkStatement>) async -> Bool)?
     /// A Mac checked this one and sent its own signed status along.
     public var onStatusReceived: (@Sendable (SignedStatusEnvelope<NodeTelemetrySnapshot>) -> Void)?
     /// A linked Mac reached this one. Second value: the node kind it reported, or nil.
-    public var onPeerKindReceived: (@Sendable (String, String?) -> Void)?
+    /// A linked Mac reached this one. First value: the signer ID claimed in its status. Second: its signed kind statement, if any.
+    /// The receiver checks the statement against the identity it stored for that linked Mac.
+    public var onPeerKindReceived: (@Sendable (String, SignedStatusEnvelope<NodeKindStatement>?) -> Void)?
     public private(set) var isListening = false
     public var onDiscoveredPeersChanged: (@Sendable ([DiscoveredPeer]) -> Void)?
 
     private var discoveredPeers: [String: DiscoveredPeer] = [:]
+    private var browsedServices: [String: (name: String, type: String, domain: String)] = [:]
+    private var resolvedServices: [String: (host: String, port: UInt16)] = [:]
+    private var serviceResolvers: [String: BonjourServiceResolver] = [:]
 
     public init(
         identity: NodeIdentity,
@@ -205,6 +255,20 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         self.listeningPort = preferredPort
         self.pairingCode = pairingCode
         self.fleetPSK = fleetPSK
+    }
+
+    /// This node's kind, signed on its own. Nil if signing fails; the card then shows the kind as unknown.
+    func signedKindStatement() -> SignedStatusEnvelope<NodeKindStatement>? {
+        try? identity.sign(NodeKindStatement(nodeKind: nodeKind.rawValue))
+    }
+
+    func tlsCredentialOrThrow() throws -> LinkTLSCredential {
+        tlsLock.lock()
+        defer { tlsLock.unlock() }
+        if let tlsCredential { return tlsCredential }
+        let made = try LinkTLSCredential(identity: identity)
+        tlsCredential = made
+        return made
     }
 
     public func regeneratePairingCode() -> String {
@@ -222,8 +286,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
 
     public func start(enableBonjour: Bool = true) throws {
         stop()
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
+        // Implicit TLS: the handshake starts as soon as the TCP connection opens. There is no plain mode.
+        let params = LinkTLS.parameters(credential: try tlsCredentialOrThrow(), expectedPublicKey: nil, queue: queue)
         let nwPort = NWEndpoint.Port(rawValue: listeningPort) ?? NWEndpoint.Port(integerLiteral: OpsDeckConstants.defaultPort)
         let listener = try NWListener(using: params, on: nwPort)
 
@@ -258,10 +322,30 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     }
 
     public func stop() {
-        listener?.cancel()
+        if let listener {
+            let gate = DispatchSemaphore(value: 0)
+            listener.stateUpdateHandler = { state in
+                if case .cancelled = state { gate.signal() }
+            }
+            listener.cancel()
+            // Return only once the port is released, so a stopped node no longer answers probes.
+            _ = gate.wait(timeout: .now() + 2)
+        }
         listener = nil
         browser?.cancel()
         browser = nil
+        stateLock.lock()
+        browsedServices = [:]
+        resolvedServices = [:]
+        stateLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let resolvers = Array(self.serviceResolvers.values)
+            self.serviceResolvers = [:]
+            self.stateLock.unlock()
+            resolvers.forEach { $0.cancel() }
+        }
     }
 
     private func startBrowser() {
@@ -271,29 +355,92 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         let browser = NWBrowser(for: descriptor, using: params)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             guard let self else { return }
-            var next: [String: DiscoveredPeer] = [:]
+            var seen: [String: (name: String, type: String, domain: String)] = [:] 
             for result in results {
-                if case .service(let name, _, _, _) = result.endpoint {
-                    if name == self.localInfo.displayName { continue }
-                    let link = InterfaceClassifier.preferredLinkType()
-                    let peer = DiscoveredPeer(
-                        id: name,
-                        displayName: name,
-                        host: "\(name).local",
-                        port: OpsDeckConstants.defaultPort,
-                        linkType: link
-                    )
-                    next[name] = peer
+                if case .service(let name, let type, let domain, _) = result.endpoint {
+                    // This Mac's own advertisement is left out after resolving, by host and port,
+                    // because Bonjour may have renamed either instance.
+                    seen[name] = (name, type, domain)
                 }
             }
             self.stateLock.lock()
-            self.discoveredPeers = next
-            let list = Array(next.values).sorted { $0.displayName < $1.displayName }
+            self.browsedServices = seen
+            // Forget services that went away.
+            for gone in self.resolvedServices.keys where seen[gone] == nil {
+                self.resolvedServices[gone] = nil
+            }
+            let toResolve = seen.filter { self.resolvedServices[$0.key] == nil && self.serviceResolvers[$0.key] == nil }
             self.stateLock.unlock()
-            self.onDiscoveredPeersChanged?(list)
+            for (_, svc) in toResolve {
+                self.resolveService(name: svc.name, type: svc.type, domain: svc.domain)
+            }
+            self.publishDiscoveredPeers()
         }
         browser.start(queue: queue)
         self.browser = browser
+    }
+
+    /// Looks up the host name and port a nearby Bonjour service actually advertises.
+    /// The browse result alone carries only the service instance name, which can differ from the
+    /// host name (for example "Mac Studio (2)" when two nodes run on one Mac) and says nothing about the port.
+    private func resolveService(name: String, type: String, domain: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let resolver = BonjourServiceResolver(domain: domain, type: type, name: name) { [weak self] host, port in
+                guard let self else { return }
+                self.stateLock.lock()
+                self.serviceResolvers[name] = nil
+                if let host, let port, self.browsedServices[name] != nil {
+                    self.resolvedServices[name] = (host, port)
+                }
+                self.stateLock.unlock()
+                self.publishDiscoveredPeers()
+            }
+            self.stateLock.lock()
+            self.serviceResolvers[name] = resolver
+            self.stateLock.unlock()
+            resolver.start()
+        }
+    }
+
+    static func isThisMacHost(_ host: String, localName: String) -> Bool {
+        func base(_ s: String) -> String {
+            var t = s.lowercased()
+            if t.hasSuffix(".") { t.removeLast() }
+            if t.hasSuffix(".local") { t.removeLast(".local".count) }
+            return t
+        }
+        let h = base(host)
+        if h == base(localName) { return true }
+        if h == "localhost" || h == "127.0.0.1" || h == "::1" { return true }
+        if let local = Host.current().localizedName, h == base(local) { return true }
+        if let names = Host.current().names.map({ base($0) }) as [String]?, names.contains(h) { return true }
+        return false
+    }
+
+    /// Publishes nearby services whose host and port have been resolved. A service that could not be
+    /// resolved is left out, because filling the Add Mac form with a guessed host or the default port
+    /// sends Link Mac to the wrong place.
+    private func publishDiscoveredPeers() {
+        stateLock.lock()
+        var next: [String: DiscoveredPeer] = [:]
+        for (name, _) in browsedServices {
+            guard let resolved = resolvedServices[name] else { continue }
+            // This Mac's own advertisement. Bonjour renames it (for example "Mac Studio (2)") when another
+            // node on this Mac already registered the same name, so the instance name alone does not identify it.
+            if resolved.port == listeningPort, Self.isThisMacHost(resolved.host, localName: localInfo.displayName) { continue }
+            next[name] = DiscoveredPeer(
+                id: name,
+                displayName: name,
+                host: resolved.host,
+                port: resolved.port,
+                linkType: InterfaceClassifier.preferredLinkType()
+            )
+        }
+        discoveredPeers = next
+        let list = Array(next.values).sorted { $0.displayName < $1.displayName }
+        stateLock.unlock()
+        onDiscoveredPeersChanged?(list)
     }
 
     // MARK: - Outgoing Client Operations
@@ -336,6 +483,11 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         guard challenge.kind == .pairChallenge, let nonce = challenge.nonce else {
             throw OpsDeckPairingError.rejected(challenge.reason ?? "Unexpected handshake response")
         }
+        // The server's TLS certificate must be bound to the Ed25519 identity it claims in this exchange.
+        guard let serverTLSKey = LinkTLS.peerBoundKey(conn),
+              let claimed = Data(base64Encoded: challenge.publicKeyBase64), serverTLSKey == claimed else {
+            throw OpsDeckPairingError.fingerprintMismatch
+        }
 
         if let expected = expectedFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines),
            !expected.isEmpty,
@@ -368,7 +520,10 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             proof: proof,
             signedStatus: signedStatus,
             signedRoster: signedRoster,
-            nodeKind: nodeKind.rawValue
+            nodeKind: nodeKind.rawValue,
+            signedNodeKind: signedKindStatement(),
+            pairingBinding: identity.signPairingBinding(role: "client", nonce: nonce, clientFingerprint: identity.tlsFingerprint,
+                                                        serverFingerprint: challenge.tlsFingerprint)
         )
         try await sendFramed(verifyMsg, over: conn)
 
@@ -377,11 +532,21 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             throw OpsDeckPairingError.rejected(reply.reason ?? "Pairing code rejected by remote Mac")
         }
 
-        if let st = reply.signedStatus, !st.verify(expectedFingerprint: reply.tlsFingerprint) {
+        // The server must prove it holds its key for this exchange, bound to its own challenge nonce.
+        guard NodeIdentity.verifyPairingBinding(reply.pairingBinding, publicKeyBase64: reply.publicKeyBase64, role: "server", nonce: nonce,
+                                                clientFingerprint: identity.tlsFingerprint, serverFingerprint: reply.tlsFingerprint) else {
+            throw OpsDeckPairingError.invalidSignature
+        }
+        // The server must prove it holds the key for the identity it claims.
+        guard let st = reply.signedStatus, st.verify(expectedFingerprint: reply.tlsFingerprint),
+              !reply.publicKeyBase64.isEmpty, st.signerPublicKeyBase64 == reply.publicKeyBase64 else {
             throw OpsDeckPairingError.invalidSignature
         }
         if let sr = reply.signedRoster, !sr.verify(expectedFingerprint: reply.tlsFingerprint) {
             throw OpsDeckPairingError.invalidSignature
+        }
+        guard let acceptedKey = Data(base64Encoded: reply.publicKeyBase64), acceptedKey == serverTLSKey else {
+            throw OpsDeckPairingError.fingerprintMismatch
         }
 
         let detectedLink: LinkType = InterfaceClassifier.isLoopbackAddress(cleanHost)
@@ -410,7 +575,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         )
 
         var reportedPeer = peerNode
-        reportedPeer.runsHeadless = FleetNode.headlessFlag(fromReported: reply.nodeKind)
+        reportedPeer.runsHeadless = FleetNode.verifiedHeadless(from: reply.signedNodeKind, peerID: reply.nodeID, fingerprint: reply.tlsFingerprint)
+        reportedPeer.kindVerified = reportedPeer.runsHeadless == nil ? nil : true
         return PairedPeerOutcome(
             node: reportedPeer,
             reportedNodeKind: reply.nodeKind,
@@ -425,9 +591,10 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         node: FleetNode,
         localStatus: NodeTelemetrySnapshot? = nil,
         timeoutSeconds: TimeInterval = 3.0
-    ) async throws -> (telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, nodeKind: String?) {
+    ) async throws -> (telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?) {
         let start = Date()
-        let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds)
+        let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds,
+                                     expectedPublicKey: node.publicKeyBase64)
         defer { conn.cancel() }
 
         let req = OpsDeckWireMessage(
@@ -437,7 +604,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             publicKeyBase64: identity.publicKeyBase64,
             fleetPSK: fleetPSK,
             signedStatus: try localStatus.map { try identity.sign($0) },
-            nodeKind: nodeKind.rawValue
+            nodeKind: nodeKind.rawValue,
+            signedNodeKind: signedKindStatement()
         )
         try await sendFramed(req, over: conn)
         let resp = try await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds)
@@ -451,11 +619,13 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             throw OpsDeckPairingError.invalidSignature
         }
         let rtt = max(0.2, Date().timeIntervalSince(start) * 1000.0)
-        return (env.payload, rtt, resp.signedRoster, resp.nodeKind)
+        let verified = FleetNode.verifiedHeadless(from: resp.signedNodeKind, peerID: node.id, fingerprint: node.tlsFingerprint)
+        return (env.payload, rtt, resp.signedRoster, verified)
     }
 
     public func syncRoster(_ snapshot: FleetRosterSnapshot, to node: FleetNode, timeoutSeconds: TimeInterval = 3.0) async throws {
-        let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds)
+        let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds,
+                                     expectedPublicKey: node.publicKeyBase64)
         defer { conn.cancel() }
         let signed = try identity.sign(snapshot)
         let msg = OpsDeckWireMessage(
@@ -470,8 +640,11 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         _ = try? await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds)
     }
 
+    /// Tells a Mac that this one removed it. The receiver answers with a fresh nonce, and this one signs
+    /// a dedicated unenroll statement over that nonce, both fingerprints and the purpose.
     public func notifyUnenroll(target: FleetNode, timeoutSeconds: TimeInterval = 2.0) async {
-        guard let conn = try? await connect(host: target.hostAddress, port: target.port, timeoutSeconds: timeoutSeconds) else {
+        guard let conn = try? await connect(host: target.hostAddress, port: target.port, timeoutSeconds: timeoutSeconds,
+                                            expectedPublicKey: target.publicKeyBase64) else {
             return
         }
         defer { conn.cancel() }
@@ -479,24 +652,60 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             kind: .unenrollNotice,
             nodeID: identity.nodeID,
             tlsFingerprint: identity.tlsFingerprint,
+            publicKeyBase64: identity.publicKeyBase64,
             reason: "Removed from fleet",
             fleetPSK: fleetPSK
         )
-        try? await sendFramed(msg, over: conn)
+        guard (try? await sendFramed(msg, over: conn)) != nil,
+              let challenge = try? await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds),
+              challenge.kind == .unenrollChallenge, let nonce = challenge.nonce, !nonce.isEmpty,
+              challenge.tlsFingerprint == target.tlsFingerprint || target.tlsFingerprint.isEmpty else { return }
+        guard let signed = try? identity.sign(UnenrollStatement(
+            senderFingerprint: identity.tlsFingerprint,
+            receiverFingerprint: challenge.tlsFingerprint,
+            nonce: nonce
+        )) else { return }
+        let confirm = OpsDeckWireMessage(
+            kind: .unenrollConfirm,
+            nodeID: identity.nodeID,
+            tlsFingerprint: identity.tlsFingerprint,
+            publicKeyBase64: identity.publicKeyBase64,
+            signedUnenroll: signed
+        )
+        try? await sendFramed(confirm, over: conn)
+        _ = try? await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds)
     }
 
     /// Asks a Mac that this one removed and then restored to link again. False means it refused.
+    /// The request itself proves nothing. The receiver answers with a fresh nonce, and this one signs
+    /// a dedicated relink statement over that nonce, both fingerprints and the purpose.
     public func requestRelink(_ snapshot: FleetRosterSnapshot, to node: FleetNode, timeoutSeconds: TimeInterval = 3.0) async throws -> Bool {
-        let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds)
+        let conn = try await connect(host: node.hostAddress, port: node.port, timeoutSeconds: timeoutSeconds,
+                                     expectedPublicKey: node.publicKeyBase64)
         defer { conn.cancel() }
         let msg = OpsDeckWireMessage(
             kind: .relinkRequest,
             nodeID: identity.nodeID,
             tlsFingerprint: identity.tlsFingerprint,
-            publicKeyBase64: identity.publicKeyBase64,
-            signedRoster: try identity.sign(snapshot)
+            publicKeyBase64: identity.publicKeyBase64
         )
         try await sendFramed(msg, over: conn)
+        let challenge = try await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds)
+        guard challenge.kind == .relinkChallenge, let nonce = challenge.nonce, !nonce.isEmpty,
+              challenge.tlsFingerprint == node.tlsFingerprint || node.tlsFingerprint.isEmpty else { return false }
+        let signed = try identity.sign(RelinkStatement(
+            senderFingerprint: identity.tlsFingerprint,
+            receiverFingerprint: challenge.tlsFingerprint,
+            nonce: nonce
+        ))
+        let confirm = OpsDeckWireMessage(
+            kind: .relinkConfirm,
+            nodeID: identity.nodeID,
+            tlsFingerprint: identity.tlsFingerprint,
+            publicKeyBase64: identity.publicKeyBase64,
+            signedRelink: signed
+        )
+        try await sendFramed(confirm, over: conn)
         return try await receiveFramed(over: conn, timeoutSeconds: timeoutSeconds).kind == .rosterAck
     }
 
@@ -514,24 +723,54 @@ public final class OpsDeckLinkService: @unchecked Sendable {
 
     // MARK: - Incoming Connection Handler
 
+    /// Waits until the TLS handshake finished. False when it failed or timed out.
+    private func awaitReady(_ conn: NWConnection, timeoutSeconds: TimeInterval) async -> Bool {
+        (try? await withCheckedThrowingContinuation { cont in
+            let gate = OnceContinuation<Bool>(cont)
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    gate.resume(.success(true))
+                case .failed, .waiting, .cancelled:
+                    gate.resume(.success(false))
+                default:
+                    break
+                }
+            }
+            conn.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                gate.resume(.success(false))
+            }
+        }) ?? false
+    }
+
     private func handleIncomingConnection(_ conn: NWConnection) {
-        conn.start(queue: queue)
         Task { [weak self] in
             guard let self else { conn.cancel(); return }
             defer { conn.cancel() }
+            // Implicit TLS: nothing is read or sent until the handshake has finished.
+            guard await self.awaitReady(conn, timeoutSeconds: 8) else { return }
             do {
+                // The client certificate must be bound to an Ed25519 key; the verify block already required that.
+                guard let clientTLSKey = LinkTLS.peerBoundKey(conn) else { return }
                 let first = try await self.receiveFramed(over: conn, timeoutSeconds: 8)
                 switch first.kind {
                 case .pairHello:
-                    try await self.handlePairingServer(hello: first, over: conn)
+                    try await self.handlePairingServer(hello: first, over: conn, clientTLSKey: clientTLSKey)
                 case .statusRequest:
-                    if let status = first.signedStatus, status.verify() {
+                    // A status counts only when it is signed by the identity bound to the client's TLS certificate.
+                    let statusBound = first.signedStatus.map { Data(base64Encoded: $0.signerPublicKeyBase64) == clientTLSKey } ?? false
+                    if let status = first.signedStatus, statusBound, status.verify() {
                         self.onStatusReceived?(status)
-                        self.onPeerKindReceived?(status.signerNodeID, first.nodeKind)
+                        // The status signature does not cover signerNodeID, so the claimed ID is only a lookup key.
+                        // The controller accepts the kind only if the statement matches the stored identity of that linked Mac.
+                        self.onPeerKindReceived?(status.signerNodeID, first.signedNodeKind)
                     }
                     let snap = self.telemetryProvider?() ?? NodeTelemetrySnapshot(ramTotalGB: self.localInfo.memoryTotalGB)
                     let signedStatus = try self.identity.sign(snap)
-                    let signedRoster = self.rosterProvider.flatMap { try? self.identity.sign($0()) }
+                    // The roster goes only to a Mac that proved, with its TLS certificate and its signed status,
+                    // that it is the identity that signed the request.
+                    let signedRoster = statusBound ? self.rosterProvider.flatMap { try? self.identity.sign($0()) } : nil
                     let resp = OpsDeckWireMessage(
                         kind: .statusResponse,
                         nodeID: self.identity.nodeID,
@@ -540,21 +779,71 @@ public final class OpsDeckLinkService: @unchecked Sendable {
                         publicKeyBase64: self.identity.publicKeyBase64,
                         signedStatus: signedStatus,
                         signedRoster: signedRoster,
-                        nodeKind: self.nodeKind.rawValue
+                        nodeKind: self.nodeKind.rawValue,
+                        signedNodeKind: signedKindStatement()
                     )
                     try await self.sendFramed(resp, over: conn)
                 case .rosterSync:
-                    if let sr = first.signedRoster, sr.verify(expectedFingerprint: first.tlsFingerprint) {
+                    // A roster counts only with a valid signature. The controller also checks it against the stored identity
+                    // of the linked Mac that signed it.
+                    // The roster must be signed by the identity bound to the client's TLS certificate.
+                    if let sr = first.signedRoster, Data(base64Encoded: sr.signerPublicKeyBase64) == clientTLSKey, sr.verify() {
                         self.onRosterReceived?(sr)
                     }
                     let ack = OpsDeckWireMessage(kind: .rosterAck, nodeID: self.identity.nodeID, tlsFingerprint: self.identity.tlsFingerprint)
                     try await self.sendFramed(ack, over: conn)
                 case .unenrollNotice:
-                    self.onPeerUnenrolled?(first.nodeID)
+                    // The notice itself changes nothing. Answer with a fresh nonce and wait for a dedicated statement.
+                    let nonce = PairingCodeAuth.generateNonce()
+                    let challenge = OpsDeckWireMessage(
+                        kind: .unenrollChallenge,
+                        nodeID: self.identity.nodeID,
+                        tlsFingerprint: self.identity.tlsFingerprint,
+                        publicKeyBase64: self.identity.publicKeyBase64,
+                        nonce: nonce
+                    )
+                    try await self.sendFramed(challenge, over: conn)
+                    guard let confirm = try? await self.receiveFramed(over: conn, timeoutSeconds: 8),
+                          confirm.kind == .unenrollConfirm,
+                          let signed = confirm.signedUnenroll,
+                          signed.verify(),
+                          signed.payload.purpose == UnenrollStatement.expectedPurpose,
+                          signed.payload.nonce == nonce,
+                          signed.payload.senderFingerprint == signed.tlsFingerprint,
+                          signed.payload.receiverFingerprint == self.identity.tlsFingerprint,
+                          confirm.nodeID == signed.signerNodeID,
+                          Data(base64Encoded: signed.signerPublicKeyBase64) == clientTLSKey else {
+                        return
+                    }
+                    // The controller also checks the signature against the stored identity of the linked Mac.
+                    self.onPeerUnenrolled?(signed)
+                    let ack = OpsDeckWireMessage(kind: .rosterAck, nodeID: self.identity.nodeID, tlsFingerprint: self.identity.tlsFingerprint)
+                    try? await self.sendFramed(ack, over: conn)
                 case .relinkRequest:
+                    // The request itself changes nothing. Answer with a fresh nonce and wait for a dedicated statement.
                     var accepted = false
-                    if let sr = first.signedRoster, sr.verify(), let handler = self.onRelinkRequested {
-                        accepted = await handler(sr)
+                    let nonce = PairingCodeAuth.generateNonce()
+                    let challenge = OpsDeckWireMessage(
+                        kind: .relinkChallenge,
+                        nodeID: self.identity.nodeID,
+                        tlsFingerprint: self.identity.tlsFingerprint,
+                        publicKeyBase64: self.identity.publicKeyBase64,
+                        nonce: nonce
+                    )
+                    try await self.sendFramed(challenge, over: conn)
+                    if let confirm = try? await self.receiveFramed(over: conn, timeoutSeconds: 8),
+                       confirm.kind == .relinkConfirm,
+                       let signed = confirm.signedRelink,
+                       signed.verify(),
+                       signed.payload.purpose == RelinkStatement.expectedPurpose,
+                       signed.payload.nonce == nonce,
+                       signed.payload.senderFingerprint == signed.tlsFingerprint,
+                       signed.payload.receiverFingerprint == self.identity.tlsFingerprint,
+                       confirm.nodeID == signed.signerNodeID,
+                       Data(base64Encoded: signed.signerPublicKeyBase64) == clientTLSKey,
+                       let handler = self.onRelinkRequested {
+                        // The controller also checks the statement against the identity stored for the Mac that removed this one.
+                        accepted = await handler(signed)
                     }
                     let reply = OpsDeckWireMessage(
                         kind: accepted ? .rosterAck : .relinkRejected,
@@ -571,7 +860,13 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         }
     }
 
-    private func handlePairingServer(hello: OpsDeckWireMessage, over conn: NWConnection) async throws {
+    private func handlePairingServer(hello: OpsDeckWireMessage, over conn: NWConnection, clientTLSKey: Data) async throws {
+        // The client's TLS certificate must be bound to the Ed25519 identity it claims.
+        guard let claimed = Data(base64Encoded: hello.publicKeyBase64), claimed == clientTLSKey else {
+            let reject = OpsDeckWireMessage(kind: .pairRejected, nodeID: identity.nodeID, reason: "The TLS certificate is not bound to the client's identity key.")
+            try? await sendFramed(reject, over: conn)
+            return
+        }
         let nonce = PairingCodeAuth.generateNonce()
         let activeCode: String = stateLock.withLock {
             pendingNonces[hello.nodeID] = nonce
@@ -612,8 +907,22 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             return
         }
 
-        if let st = verifyMsg.signedStatus, !st.verify(expectedFingerprint: verifyMsg.tlsFingerprint) {
-            let reject = OpsDeckWireMessage(kind: .pairRejected, nodeID: identity.nodeID, reason: "Invalid status signature.")
+        // The client must prove it holds its key for this exchange, bound to the challenge nonce this server issued.
+        guard NodeIdentity.verifyPairingBinding(verifyMsg.pairingBinding, publicKeyBase64: verifyMsg.publicKeyBase64, role: "client", nonce: nonce,
+                                                clientFingerprint: verifyMsg.tlsFingerprint, serverFingerprint: identity.tlsFingerprint) else {
+            let reject = OpsDeckWireMessage(kind: .pairRejected, nodeID: identity.nodeID, reason: "Pairing did not prove the client's identity key for this exchange.")
+            try? await sendFramed(reject, over: conn)
+            return
+        }
+        guard let verifiedKey = Data(base64Encoded: verifyMsg.publicKeyBase64), verifiedKey == clientTLSKey else {
+            let reject = OpsDeckWireMessage(kind: .pairRejected, nodeID: identity.nodeID, reason: "The TLS certificate is not bound to the client's identity key.")
+            try? await sendFramed(reject, over: conn)
+            return
+        }
+        // The client must prove it holds the key for the identity it claims. A missing signature is rejected.
+        guard let st = verifyMsg.signedStatus, st.verify(expectedFingerprint: verifyMsg.tlsFingerprint),
+              !verifyMsg.publicKeyBase64.isEmpty, st.signerPublicKeyBase64 == verifyMsg.publicKeyBase64 else {
+            let reject = OpsDeckWireMessage(kind: .pairRejected, nodeID: identity.nodeID, reason: "Pairing did not prove the client's identity key.")
             try? await sendFramed(reject, over: conn)
             return
         }
@@ -641,7 +950,10 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             fleetPSK: fleetPSK,
             signedStatus: signedStatus,
             signedRoster: signedRoster,
-            nodeKind: nodeKind.rawValue
+            nodeKind: nodeKind.rawValue,
+            signedNodeKind: signedKindStatement(),
+            pairingBinding: identity.signPairingBinding(role: "server", nonce: nonce, clientFingerprint: verifyMsg.tlsFingerprint,
+                                                        serverFingerprint: identity.tlsFingerprint)
         )
         try await sendFramed(accepted, over: conn)
 
@@ -673,7 +985,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         )
 
         var reportedPeer = peerNode
-        reportedPeer.runsHeadless = FleetNode.headlessFlag(fromReported: verifyMsg.nodeKind)
+        reportedPeer.runsHeadless = FleetNode.verifiedHeadless(from: verifyMsg.signedNodeKind, peerID: verifyMsg.nodeID, fingerprint: verifyMsg.tlsFingerprint)
+        reportedPeer.kindVerified = reportedPeer.runsHeadless == nil ? nil : true
         onPeerPaired?(PairedPeerOutcome(
             node: reportedPeer,
             reportedNodeKind: verifyMsg.nodeKind,
@@ -685,9 +998,11 @@ public final class OpsDeckLinkService: @unchecked Sendable {
 
     // MARK: - Framed TCP Helpers
 
-    private func connect(host: String, port: UInt16, timeoutSeconds: TimeInterval) async throws -> NWConnection {
+    /// Opens a TLS connection. With expectedPublicKey, the peer's certificate must be bound to that Ed25519 key.
+    private func connect(host: String, port: UInt16, timeoutSeconds: TimeInterval, expectedPublicKey: String? = nil) async throws -> NWConnection {
         let nwPort = NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(integerLiteral: OpsDeckConstants.defaultPort)
-        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        let params = LinkTLS.parameters(credential: try tlsCredentialOrThrow(), expectedPublicKey: expectedPublicKey, queue: queue)
+        let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
 
         return try await withCheckedThrowingContinuation { cont in
             let gate = OnceContinuation(cont)
@@ -697,6 +1012,11 @@ public final class OpsDeckLinkService: @unchecked Sendable {
                     gate.resume(.success(conn))
                 case .failed(let err):
                     gate.resume(.failure(OpsDeckPairingError.connectionFailed(err.localizedDescription)))
+                case .waiting(let err):
+                    // A refused TLS handshake, such as a certificate that is not bound to the pinned key, leaves the
+                    // connection waiting. It is not retried in plain form.
+                    gate.resume(.failure(OpsDeckPairingError.connectionFailed(err.localizedDescription)))
+                    conn.cancel()
                 case .cancelled:
                     gate.resume(.failure(OpsDeckPairingError.connectionFailed("Connection cancelled")))
                 default:
@@ -775,5 +1095,48 @@ private final class OnceContinuation<T>: @unchecked Sendable {
             return c
         }
         cont?.resume(with: result)
+    }
+}
+
+
+/// Resolves one Bonjour service to its host name and port with Foundation's NetService, on the main run loop.
+private final class BonjourServiceResolver: NSObject, NetServiceDelegate, @unchecked Sendable {
+    private let service: NetService
+    private let completion: (String?, UInt16?) -> Void
+    private var finished = false
+
+    init(domain: String, type: String, name: String, completion: @escaping (String?, UInt16?) -> Void) {
+        self.service = NetService(domain: domain, type: type.hasSuffix(".") ? type : type + ".", name: name)
+        self.completion = completion
+        super.init()
+    }
+
+    func start() {
+        service.delegate = self
+        service.resolve(withTimeout: 5)
+    }
+
+    func cancel() {
+        service.stop()
+        service.delegate = nil
+    }
+
+    private func finish(host: String?, port: UInt16?) {
+        guard !finished else { return }
+        finished = true
+        service.stop()
+        service.delegate = nil
+        completion(host, port)
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        var host = sender.hostName
+        if let h = host, h.hasSuffix(".") { host = String(h.dropLast()) }
+        let port = sender.port > 0 && sender.port <= Int(UInt16.max) ? UInt16(sender.port) : nil
+        finish(host: host, port: port)
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        finish(host: nil, port: nil)
     }
 }

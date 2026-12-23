@@ -186,6 +186,8 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
     public var telemetry: NodeTelemetrySnapshot
     /// True when the Mac last reported that it runs headless, via opsdeckctl serve. Nil when unknown.
     public var runsHeadless: Bool?
+    /// True only when runsHeadless came from the Mac's own signed node-kind statement, or is this Mac's own kind.
+    public var kindVerified: Bool?
 
     public init(
         id: String,
@@ -207,7 +209,8 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         consecutiveMisses: Int = 0,
         lastSeen: Date = Date(),
         telemetry: NodeTelemetrySnapshot = NodeTelemetrySnapshot(),
-        runsHeadless: Bool? = nil
+        runsHeadless: Bool? = nil,
+        kindVerified: Bool? = nil
     ) {
         self.id = id
         self.displayName = displayName
@@ -229,11 +232,24 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         self.lastSeen = lastSeen
         self.telemetry = telemetry
         self.runsHeadless = runsHeadless
+        self.kindVerified = kindVerified
     }
 
     /// The card label for a Mac that runs headless, or nil.
     public var headlessLabel: String? {
         runsHeadless == true ? "HEADLESS" : nil
+    }
+
+    /// The kind pill on the fleet card.
+    /// This Mac knows its own kind: HEADLESS only when it runs headless.
+    /// A linked Mac shows HEADLESS only for a verified headless statement, nothing for a verified windowed one,
+    /// and KIND UNKNOWN when no signed statement confirmed its kind.
+    public var cardKindLabel: String? {
+        if isLocal {
+            return runsHeadless == true ? "HEADLESS" : nil
+        }
+        guard kindVerified == true, let runsHeadless else { return "KIND UNKNOWN" }
+        return runsHeadless ? "HEADLESS" : nil
     }
 
     public var effectiveName: String {

@@ -1,14 +1,14 @@
 # OpsDeck v1 — Build Brief
 
 ## Goal
-Build **OpsDeck v1**, a new native macOS Apple Silicon Swift + SwiftUI + MLX desktop app that is the independent successor to Ops Centre, modeled on the HiveDeck template (standard drag-to-Applications DMG, pure userland, zero admin prompts, 6-digit TLS-pinned pairing, Slate / HUDdy visual language).
+Build **OpsDeck v1**, a new native macOS Apple Silicon Swift + SwiftUI + MLX desktop app that is the independent successor to Ops Centre, modeled on the HiveDeck template (standard drag-to-Applications DMG, pure userland, zero admin prompts, 6-digit pairing code with a signed identity key check, Slate / HUDdy visual language).
 
 ## Approved Done Criterion
-Install OpsDeck.dmg on any 2+ Apple Silicon Macs with zero system password prompts, link them in the app over Thunderbolt, Ethernet or Wi-Fi with a 6-digit TLS-pinned code, define, assign, move and merge Ops Centre style fleet roles and add or remove systems from one interface that also shows the Ops Centre tools natively, and keep the app fully usable after relaunch and while any linked Mac is unavailable.
+Install OpsDeck.dmg on any 2+ Apple Silicon Macs with zero system password prompts, link them in the app over Thunderbolt, Ethernet or Wi-Fi with a 6-digit code checked against each Mac's signed identity key, define, assign, move and merge Ops Centre style fleet roles and add or remove systems from one interface that also shows the Ops Centre tools natively, and keep the app fully usable after relaunch and while any linked Mac is unavailable.
 
 ## Locked Decisions (Dec 22, 2026, 6:28 AM ET)
 - **Name**: OpsDeck (`com.opsdeck.app`, Bonjour `_opsdeck._tcp`, default port `47921`, distinct from HiveDeck `47821` / `_hivedeck._tcp`).
-- **Independence**: Fully independent of the current Ops Centre. Own userland health sampler, own 6-digit TLS-pinned pairing, does not read Ops collector data.
+- **Independence**: Fully independent of the current Ops Centre. Own userland health sampler, own 6-digit pairing code with a signed identity key check, does not read Ops collector data.
 - **Role model**: User-defined Ops Centre style fleet roles across 5 classes (`service`, `pinned`, `client`, `capability`, `label`). Ships with no built-in fleet and no predefined roles required. Fresh install shows only this Mac's local node.
 - **v1 Actions**: Monitor and plan roles only. Never makes changes on remote Macs. Role moves/shares/merges update the shared role plan only, ask for `[y/n]` confirmation, and can be undone.
 - **v1 Tools**: Native Health and Alerts only. Models, Relocation, Deploy drift, and Keys are out of scope for v1.

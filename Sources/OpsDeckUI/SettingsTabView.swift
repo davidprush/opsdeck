@@ -30,7 +30,7 @@ public struct SettingsTabView: View {
     private func pairingPanel(m: DeckMetrics) -> some View {
         let p = vm.palette
         return VStack(alignment: .leading, spacing: m.isTight ? 8 : m.s(11)) {
-            DeckSectionLabel(text: "PAIRING · 6-DIGIT TLS-PINNED CODE", color: p.blue, size: m.f(11))
+            DeckSectionLabel(text: "PAIRING · 6-DIGIT CODE, SIGNED KEY CHECK", color: p.blue, size: m.f(11))
             HStack(spacing: m.s(14)) {
                 VStack(alignment: .leading, spacing: 2) {
                     DeckSectionLabel(text: "THIS MAC'S PAIRING CODE", color: p.textSecondary, size: m.f(10))
@@ -53,7 +53,7 @@ public struct SettingsTabView: View {
             LinkAvailabilityRow(vm: vm, m: m)
 
             VStack(alignment: .leading, spacing: m.s(4)) {
-                DeckSectionLabel(text: "TLS IDENTITY FINGERPRINT (SHA-256)", color: p.textSecondary, size: m.f(10))
+                DeckSectionLabel(text: "IDENTITY KEY FINGERPRINT (SHA-256)", color: p.textSecondary, size: m.f(10))
                 Text(vm.localIdentity.formattedFingerprint)
                     .font(.system(size: m.f(14), design: .monospaced))
                     .foregroundStyle(p.cyan)

@@ -8,7 +8,7 @@ struct AddMacSheet: View {
     var body: some View {
         let p = vm.palette
         VStack(alignment: .leading, spacing: 12) {
-            Text("ADD MAC (6-DIGIT TLS-PINNED CODE)")
+            Text("ADD MAC (6-DIGIT CODE, SIGNED KEY CHECK)")
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundStyle(p.blue)
 
@@ -71,10 +71,10 @@ struct AddMacSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("OPTIONAL TLS FINGERPRINT PREFIX (PINNING)")
+                Text("OPTIONAL KEY FINGERPRINT PREFIX")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(p.textMuted)
-                TextField("Leave blank to pin on first pair", text: $vm.pairFingerprintInput)
+                TextField("Leave blank to accept the key shown at pairing", text: $vm.pairFingerprintInput)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 11, design: .monospaced))
             }

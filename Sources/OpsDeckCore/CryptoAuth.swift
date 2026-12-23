@@ -42,7 +42,7 @@ public struct NodeIdentity: Sendable {
         let timestamp = Date()
         var message = Data()
         message.append(payloadData)
-        message.append(Data(ISO8601DateFormatter().string(from: timestamp).utf8))
+        message.append(Data(SignedTimestamp.wireString(from: timestamp).utf8))
         let signature = try signer.signature(for: message)
         return SignedStatusEnvelope(
             signerNodeID: nodeID,
@@ -97,8 +97,40 @@ public struct SignedStatusEnvelope<T: Codable & Sendable>: Codable, Sendable {
         guard let payloadData = try? encoder.encode(payload) else { return false }
         var message = Data()
         message.append(payloadData)
-        message.append(Data(ISO8601DateFormatter().string(from: signedAt).utf8))
+        message.append(Data(SignedTimestamp.wireString(from: signedAt).utf8))
         return pubKey.isValidSignature(sigData, for: message)
+    }
+}
+
+/// Proof that a pairing party holds its identity key for this one pairing exchange.
+/// The signature covers the server's fresh challenge nonce, both fingerprints and the sender's role,
+/// so a signed status copied from an earlier exchange cannot stand in for it.
+public enum PairingBinding {
+    public static func message(role: String, nonce: String, clientFingerprint: String, serverFingerprint: String) -> Data {
+        Data("opsdeck-pair-bind-v1|\(role)|\(nonce)|\(clientFingerprint.lowercased())|\(serverFingerprint.lowercased())".utf8)
+    }
+}
+
+extension NodeIdentity {
+    public func signPairingBinding(role: String, nonce: String, clientFingerprint: String, serverFingerprint: String) -> String? {
+        let data = PairingBinding.message(role: role, nonce: nonce, clientFingerprint: clientFingerprint, serverFingerprint: serverFingerprint)
+        return (try? signer.signature(for: data))?.base64EncodedString()
+    }
+
+    /// True when the signature was made by the key behind publicKeyBase64 over this exchange's binding message.
+    public static func verifyPairingBinding(
+        _ signatureBase64: String?,
+        publicKeyBase64: String,
+        role: String,
+        nonce: String,
+        clientFingerprint: String,
+        serverFingerprint: String
+    ) -> Bool {
+        guard let signatureBase64, !nonce.isEmpty,
+              let pubData = Data(base64Encoded: publicKeyBase64),
+              let sig = Data(base64Encoded: signatureBase64),
+              let key = try? Curve25519.Signing.PublicKey(rawRepresentation: pubData) else { return false }
+        return key.isValidSignature(sig, for: PairingBinding.message(role: role, nonce: nonce, clientFingerprint: clientFingerprint, serverFingerprint: serverFingerprint))
     }
 }
 
@@ -155,5 +187,18 @@ public enum PairingCodeAuth {
         var diff: UInt8 = 0
         for i in aBytes.indices { diff |= aBytes[i] ^ bBytes[i] }
         return diff == 0
+    }
+}
+
+/// The timestamp text that a signature covers.
+/// It is exactly the text the wire format carries for that date: whole seconds, truncated.
+/// ISO8601DateFormatter rounds to the nearest second, so a date in the last half millisecond of a second
+/// was signed as the next second but sent as the current one, and the signature failed after the round trip.
+enum SignedTimestamp {
+    static func wireString(from date: Date) -> String {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(date), let text = String(data: data, encoding: .utf8) else { return "" }
+        return text.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
     }
 }

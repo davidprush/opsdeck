@@ -172,22 +172,37 @@ public enum FleetRosterCoordinator {
     /// - Respects clean unenroll tombstones; the roster with the higher epoch decides, so an undone removal stays undone
     /// - Keeps the address of a reachable Mac, and never adopts a loopback address (each Mac lists itself at 127.0.0.1)
     /// - Adopts newer rolePlan when remote.fleetEpoch > localEpoch
+    /// - With additionsOnly, only adds members that are not already linked and not unenrolled here; it never removes,
+    ///   restores or renames a linked Mac, never changes the role plan, and never raises the epoch
+    /// - With protectedIDs (the Macs already linked here when the sender joined by pairing), the sender may add Macs and
+    ///   may change Macs outside that set, but never removes, restores or renames a Mac in it, never changes the roles
+    ///   held by a Mac in it, and never raises the epoch
     public static func merge(
         remote: FleetRosterSnapshot,
         localNodeID: String,
         currentNodes: [FleetNode],
         currentUnenrolled: Set<String>,
         currentRolePlan: RolePlanSnapshot,
-        currentEpoch: UInt64
+        currentEpoch: UInt64,
+        additionsOnly: Bool = false,
+        protectedIDs: Set<String> = []
     ) -> RosterMergeResult {
         // Local node can never be unenrolled from itself
         let currentIDs = Set(currentNodes.map(\.id))
         let remoteIDs = Set(remote.members.map(\.nodeID)).subtracting(remote.unenrolledIDs)
         // A fleet that removed this Mac cannot bring its members back here.
         let remoteRelists = remote.fleetEpoch > currentEpoch && !remote.unenrolledIDs.contains(localNodeID)
-        var mergedUnenrolled = remoteRelists ? currentUnenrolled.subtracting(remoteIDs) : currentUnenrolled
-        for id in remote.unenrolledIDs where !(currentEpoch > remote.fleetEpoch && currentIDs.contains(id)) {
-            mergedUnenrolled.insert(id)
+        // An additions-only roster (received during pairing, or from a Mac that was not linked before it arrived)
+        // neither removes nor restores any Mac.
+        var mergedUnenrolled = (remoteRelists && !additionsOnly) ? currentUnenrolled.subtracting(remoteIDs) : currentUnenrolled
+        // A later roster from a Mac that joined by pairing does not restore a Mac that was already linked when it joined.
+        mergedUnenrolled.formUnion(protectedIDs.intersection(currentUnenrolled))
+        if !additionsOnly {
+            for id in remote.unenrolledIDs where !(currentEpoch > remote.fleetEpoch && currentIDs.contains(id)) {
+                // It does not remove a Mac that was already linked when it joined.
+                guard !protectedIDs.contains(id) else { continue }
+                mergedUnenrolled.insert(id)
+            }
         }
         mergedUnenrolled.remove(localNodeID)
 
@@ -204,10 +219,14 @@ public enum FleetRosterCoordinator {
             guard member.nodeID != localNodeID else { continue }
             guard !mergedUnenrolled.contains(member.nodeID) else { continue }
             if var existing = nodesByID[member.nodeID] {
-                if remote.fleetEpoch > currentEpoch {
-                    existing.customLabel = member.customLabel
+                // An additions-only roster does not rename a Mac that is already linked, and a later roster from a
+                // Mac that joined by pairing does not rename a Mac that was already linked when it joined.
+                if !additionsOnly && !protectedIDs.contains(member.nodeID) {
+                    if remote.fleetEpoch > currentEpoch {
+                        existing.customLabel = member.customLabel
+                    }
+                    existing.displayName = member.displayName
                 }
-                existing.displayName = member.displayName
                 if !existing.isOnline, !InterfaceClassifier.isLoopbackAddress(member.hostAddress) {
                     existing.hostAddress = member.hostAddress
                     existing.port = member.port
@@ -225,9 +244,18 @@ public enum FleetRosterCoordinator {
             return a.effectiveName.localizedCaseInsensitiveCompare(b.effectiveName) == .orderedAscending
         }
 
-        let adoptRemotePlan = remote.fleetEpoch > currentEpoch
-        let nextPlan = adoptRemotePlan ? remote.rolePlan : currentRolePlan
-        let nextEpoch = max(currentEpoch, remote.fleetEpoch)
+        // An additions-only roster does not change the role plan, and does not raise the epoch,
+        // so a later roster from an established Mac still decides removals, renames and the plan.
+        let restricted = additionsOnly || !protectedIDs.isEmpty
+        let adoptRemotePlan = !restricted && remote.fleetEpoch > currentEpoch
+        var nextPlan = adoptRemotePlan ? remote.rolePlan : currentRolePlan
+        // A later roster from a Mac that joined by pairing may change the plan for Macs outside its remembered set,
+        // but the roles held by each Mac in that set stay as they are here.
+        let adoptPlanOutsideProtected = !additionsOnly && !protectedIDs.isEmpty && remote.fleetEpoch > currentEpoch
+        if adoptPlanOutsideProtected {
+            nextPlan = Self.planKeepingProtected(local: currentRolePlan, remote: remote.rolePlan, protectedIDs: protectedIDs)
+        }
+        let nextEpoch = restricted ? currentEpoch : max(currentEpoch, remote.fleetEpoch)
 
         return RosterMergeResult(
             nodes: orderedNodes,
@@ -236,7 +264,37 @@ public enum FleetRosterCoordinator {
             fleetEpoch: nextEpoch,
             inheritedNodeIDs: inheritedIDs,
             removedNodeIDs: removedIDs,
-            didApplyRemotePlan: adoptRemotePlan
+            didApplyRemotePlan: adoptRemotePlan || (adoptPlanOutsideProtected && nextPlan != currentRolePlan)
         )
+    }
+
+    /// The remote plan, except that every protected Mac keeps exactly the roles it holds in the local plan.
+    /// A role that a protected Mac holds keeps its local definition, and stays defined if the remote plan dropped it.
+    static func planKeepingProtected(
+        local: RolePlanSnapshot,
+        remote: RolePlanSnapshot,
+        protectedIDs: Set<String>
+    ) -> RolePlanSnapshot {
+        func held(_ plan: RolePlanSnapshot, _ nodeID: String) -> Set<String> {
+            Set(plan.assignments.filter { $0.value.contains(nodeID) }.keys)
+        }
+        var roles = remote.roles
+        var assignments = remote.assignments.mapValues { $0.filter { !protectedIDs.contains($0) } }
+        for pid in protectedIDs.sorted() {
+            for roleID in held(local, pid).sorted() {
+                if let localRole = local.roles.first(where: { $0.id == roleID }) {
+                    if let idx = roles.firstIndex(where: { $0.id == roleID }) {
+                        roles[idx] = localRole
+                    } else {
+                        roles.append(localRole)
+                    }
+                }
+                var list = assignments[roleID] ?? []
+                if !list.contains(pid) { list.append(pid) }
+                assignments[roleID] = list
+            }
+        }
+        assignments = assignments.filter { !$0.value.isEmpty }
+        return RolePlanSnapshot(roles: roles, assignments: assignments)
     }
 }

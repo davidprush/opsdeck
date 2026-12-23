@@ -73,10 +73,13 @@ struct MacFleetCardView: View {
                     if node.isLocal {
                         DeckPill(text: "THIS MAC", color: p.blue, size: m.f(8.5, floor: 7.5))
                     }
-                    if let label = node.headlessLabel {
-                        DeckPill(text: label, color: p.purple, size: m.f(8.5, floor: 7.5))
-                            .help("This Mac runs OpsDeck headless, via opsdeckctl serve.")
-                            .accessibilityLabel("Headless node")
+                    if let label = node.cardKindLabel {
+                        let unknown = label == "KIND UNKNOWN"
+                        DeckPill(text: label, color: unknown ? p.amber : p.purple, size: m.f(8.5, floor: 7.5))
+                            .help(unknown
+                                  ? "This Mac has not confirmed with a signature whether it runs headless or windowed."
+                                  : "This Mac runs OpsDeck headless, via opsdeckctl serve.")
+                            .accessibilityLabel(unknown ? "Node kind unknown" : "Headless node")
                     }
                 }
                 Text(node.coreSummary.isEmpty ? node.chipName : node.coreSummary)

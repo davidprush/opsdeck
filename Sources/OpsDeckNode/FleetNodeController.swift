@@ -42,6 +42,8 @@ public final class FleetNodeController {
     @ObservationIgnored private let sharedRoster = SharedRoster()
     @ObservationIgnored private var removedByPeers: [String: PersistedPeerRecord] = [:]
     @ObservationIgnored private var pendingRelinkIDs: Set<String> = []
+    /// Macs that joined by pairing, mapped to the Macs already linked here when they joined.
+    @ObservationIgnored private var pairedProtectedIDs: [String: Set<String>] = [:]
     @ObservationIgnored private var linkService: OpsDeckLinkService?
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var activityToken: NSObjectProtocol?
@@ -83,6 +85,7 @@ public final class FleetNodeController {
         undoStack = (state.undo ?? []).map(RoleUndoRecord.fromPersisted)
         removedByPeers = Dictionary((state.removedByPeers ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         pendingRelinkIDs = Set(state.pendingRelinkIDs ?? [])
+        pairedProtectedIDs = (state.pairedProtectedIDs ?? [:]).mapValues(Set.init)
 
         let info = LocalHostDetector.detect()
         let link = InterfaceClassifier.preferredLinkType()
@@ -102,7 +105,8 @@ public final class FleetNodeController {
             publicKeyBase64: localIdentity.publicKeyBase64,
             isLocal: true,
             telemetry: telemetryCollector.sample(),
-            runsHeadless: nodeKind == .headless
+            runsHeadless: nodeKind == .headless,
+            kindVerified: true
         )
         nodes = [localNode] + state.peers
             .filter { $0.id != localNodeID && !unenrolledIDs.contains($0.id) }
@@ -140,18 +144,20 @@ public final class FleetNodeController {
         service.onRosterReceived = { [weak self] env in
             Task { @MainActor [weak self] in
                 // A Mac that was removed from this fleet has no say in it.
-                guard let self, !self.unenrolledIDs.contains(env.signerNodeID) else { return }
-                self.integrateRemoteRoster(env.payload)
+                guard let self, !self.unenrolledIDs.contains(env.signerNodeID),
+                      self.isFromLinkedMac(signerNodeID: env.signerNodeID, fingerprint: env.tlsFingerprint,
+                                           publicKey: env.signerPublicKeyBase64) else { return }
+                self.integrateRemoteRoster(env.payload, from: env.signerNodeID)
             }
         }
         service.onStatusReceived = { [weak self] env in
             Task { @MainActor [weak self] in self?.handleStatus(env) }
         }
-        service.onPeerKindReceived = { [weak self] peerID, kind in
-            Task { @MainActor [weak self] in self?.recordReportedKind(kind, for: peerID) }
+        service.onPeerKindReceived = { [weak self] claimedID, statement in
+            Task { @MainActor [weak self] in self?.recordIncomingKind(statement, claimedID: claimedID) }
         }
-        service.onPeerUnenrolled = { [weak self] peerID in
-            Task { @MainActor [weak self] in self?.handleRemoteUnenroll(peerID: peerID) }
+        service.onPeerUnenrolled = { [weak self] signed in
+            Task { @MainActor [weak self] in self?.handleRemoteUnenroll(signed: signed) }
         }
         service.onRelinkRequested = { [weak self] env in
             await self?.handleRelinkRequest(env) ?? false
@@ -216,7 +222,7 @@ public final class FleetNodeController {
                 rttMs: result.rttMs,
                 in: nodes
             )
-            recordReportedKind(result.nodeKind, for: peer.id)
+            recordVerifiedKind(result.verifiedHeadless, for: peer.id)
             if !peer.isOnline {
                 appendEvent("\(peer.effectiveName) online", tone: .success)
             }
@@ -224,7 +230,7 @@ public final class FleetNodeController {
                 await relink(peer, with: service)
             }
             if let remoteRoster = result.roster?.payload {
-                integrateRemoteRoster(remoteRoster)
+                integrateRemoteRoster(remoteRoster, from: peer.id)
             }
         } catch {
             nodes = FleetRosterCoordinator.recordProbeFailure(nodeID: peer.id, in: nodes)
@@ -234,12 +240,25 @@ public final class FleetNodeController {
         }
     }
 
-    /// Remembers whether a linked Mac runs headless. A Mac that does not say keeps its last known state.
-    private func recordReportedKind(_ kind: String?, for peerID: String) {
-        guard let flag = FleetNode.headlessFlag(fromReported: kind),
+    /// A linked Mac sent its status and kind statement to this one.
+    /// The kind counts only when the statement is signed by the identity stored for the already linked Mac with that ID.
+    /// An unknown or unlinked identity, or a statement signed by any other identity, changes nothing.
+    private func recordIncomingKind(_ statement: SignedStatusEnvelope<NodeKindStatement>?, claimedID: String) {
+        guard let peer = nodes.first(where: { !$0.isLocal && $0.id == claimedID }),
+              !peer.tlsFingerprint.isEmpty,
+              !peer.publicKeyBase64.isEmpty, statement?.signerPublicKeyBase64 == peer.publicKeyBase64 else { return }
+        let verified = FleetNode.verifiedHeadless(from: statement, peerID: peer.id, fingerprint: peer.tlsFingerprint)
+        recordVerifiedKind(verified, for: peer.id)
+    }
+
+    /// Remembers a linked Mac's kind only when its own signed statement confirmed it.
+    /// A missing or invalid statement changes nothing: an earlier verified kind stays, and a Mac never verified stays unknown.
+    private func recordVerifiedKind(_ verified: Bool?, for peerID: String) {
+        guard let flag = verified,
               let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }),
-              nodes[idx].runsHeadless != flag else { return }
+              nodes[idx].runsHeadless != flag || nodes[idx].kindVerified != true else { return }
         nodes[idx].runsHeadless = flag
+        nodes[idx].kindVerified = true
         persist()
     }
 
@@ -329,6 +348,7 @@ public final class FleetNodeController {
                 nodes.append(node)
             }
             pendingRelinkIDs.insert(node.id)
+            removedByPeers[node.id] = nil
             // The removed Mac also counted up, so pass it. The higher epoch decides the merge.
             fleetEpoch += 1
         }
@@ -372,6 +392,7 @@ public final class FleetNodeController {
             removedNode: offline
         ))
         dropNode(node.id)
+        removedByPeers[node.id] = nil
         appendEvent(message, tone: .warning)
         persistAndBroadcast()
         if let service = linkService {
@@ -404,6 +425,7 @@ public final class FleetNodeController {
         unenrolledIDs = []
         removedByPeers = [:]
         pendingRelinkIDs = []
+        pairedProtectedIDs = [:]
         fleetEpoch = 1
         appendEvent("Local fleet reset (local Mac preserved)", tone: .warning)
         if let service = linkService {
@@ -441,11 +463,29 @@ public final class FleetNodeController {
     private func integratePairedPeer(_ outcome: PairedPeerOutcome) {
         var peer = outcome.node
         guard peer.id != localNodeID else { return }
+        // An already linked Mac keeps its stored identity. A pairing that claims its ID with another key changes nothing.
+        guard !peer.publicKeyBase64.isEmpty else {
+            appendEvent("Pairing refused: \(peer.effectiveName) sent no public key", tone: .warning)
+            return
+        }
+        if let existing = nodes.first(where: { $0.id == peer.id && !$0.isLocal }),
+           existing.tlsFingerprint != peer.tlsFingerprint
+            || (!existing.publicKeyBase64.isEmpty && existing.publicKeyBase64 != peer.publicKeyBase64) {
+            appendEvent("Pairing refused: \(existing.effectiveName) is already linked with a different identity", tone: .warning)
+            return
+        }
         unenrolledIDs.remove(peer.id)
         removedByPeers[peer.id] = nil
         pendingRelinkIDs.remove(peer.id)
+        // A Mac that joins by pairing is remembered with the Macs already linked here, this one included.
+        // If it is linked here already, it keeps what was remembered when it first joined.
+        let alreadyLinked = nodes.contains { $0.id == peer.id && !$0.isLocal }
+        if !alreadyLinked {
+            pairedProtectedIDs[peer.id] = Set(nodes.map(\.id)).union([localNodeID])
+        }
         if let idx = nodes.firstIndex(where: { $0.id == peer.id }) {
             peer.customLabel = nodes[idx].customLabel
+            // A linked Mac whose stored public key is empty keeps its identity; fill the key only from the proven pairing.
             nodes[idx] = peer
         } else {
             nodes.append(peer)
@@ -454,30 +494,53 @@ public final class FleetNodeController {
         fleetEpoch += 1
         appendEvent("\(peer.effectiveName) linked · 6-digit code", tone: .success)
 
+        // A roster received during pairing may only add Macs.
         if let remoteRoster = outcome.verifiedRoster?.payload {
-            integrateRemoteRoster(remoteRoster)
+            integrateRemoteRoster(remoteRoster, additionsOnly: true)
         }
         persistAndBroadcast()
         recomputeDerivedState()
     }
 
-    private func integrateRemoteRoster(_ remote: FleetRosterSnapshot) {
+    /// from: the linked Mac that signed this roster, when known.
+    private func integrateRemoteRoster(_ remote: FleetRosterSnapshot, from signerID: String? = nil, additionsOnly: Bool = false) {
+        // A roster from a Mac that was not linked here before it arrived may only add Macs.
+        let senderNotLinked = signerID.map { id in !nodes.contains { !$0.isLocal && $0.id == id } } ?? false
+        let onlyAdditions = additionsOnly || senderNotLinked
+        // A later roster from a Mac that joined by pairing cannot remove, rename or restore the Macs that were
+        // already linked here when it joined, and cannot change the roles those Macs hold.
+        let protected = onlyAdditions ? [] : (signerID.flatMap { pairedProtectedIDs[$0] } ?? [])
+        // The Macs linked here before this roster is applied, this one included.
+        let linkedBefore = Set(nodes.map(\.id)).union([localNodeID])
+        let unenrolledBefore = unenrolledIDs
         let result = FleetRosterCoordinator.merge(
             remote: remote,
             localNodeID: localNodeID,
             currentNodes: nodes,
             currentUnenrolled: unenrolledIDs,
             currentRolePlan: rolePlan,
-            currentEpoch: fleetEpoch
+            currentEpoch: fleetEpoch,
+            additionsOnly: onlyAdditions,
+            protectedIDs: protected
         )
         nodes = result.nodes
         unenrolledIDs = result.unenrolledIDs
         rolePlan = result.rolePlan
         fleetEpoch = result.fleetEpoch
+        // A Mac that is linked again, or that this fleet dropped, no longer has a removal to undo.
+        for linked in nodes where !linked.isLocal { removedByPeers[linked.id] = nil }
+        for removed in result.removedNodeIDs { removedByPeers[removed] = nil }
 
         for inherited in result.inheritedNodeIDs {
             let name = nodes.first(where: { $0.id == inherited })?.effectiveName ?? inherited
             appendEvent("Inherited fleet Mac: \(name)", tone: .info)
+            // A Mac first learned here through fleet sync is remembered with the Macs already linked here at that
+            // moment. Its later rosters cannot remove, rename or restore those Macs, or change the roles they hold.
+            // A Mac that was removed and is restored is not newly learned, and a Mac that already has a remembered
+            // set, such as one that joined by pairing, keeps it.
+            if inherited != localNodeID, !unenrolledBefore.contains(inherited), pairedProtectedIDs[inherited] == nil {
+                pairedProtectedIDs[inherited] = linkedBefore.subtracting([inherited])
+            }
         }
         for removed in result.removedNodeIDs {
             appendEvent("Peer removed via fleet sync (\(removed.prefix(8)))", tone: .warning)
@@ -487,6 +550,20 @@ public final class FleetNodeController {
         }
         persist()
         recomputeDerivedState()
+    }
+
+    /// True when the signer is an already linked Mac and the signature's identity is the one stored for it.
+    private func isFromLinkedMac(signerNodeID: String, fingerprint: String, publicKey: String) -> Bool {
+        guard let peer = nodes.first(where: { !$0.isLocal && $0.id == signerNodeID }),
+              !peer.tlsFingerprint.isEmpty, peer.tlsFingerprint == fingerprint else { return false }
+        return !peer.publicKeyBase64.isEmpty && peer.publicKeyBase64 == publicKey
+    }
+
+    private func handleRemoteUnenroll(signed: SignedStatusEnvelope<UnenrollStatement>) {
+        let peerID = signed.signerNodeID
+        guard signed.verify(),
+              isFromLinkedMac(signerNodeID: peerID, fingerprint: signed.tlsFingerprint, publicKey: signed.signerPublicKeyBase64) else { return }
+        handleRemoteUnenroll(peerID: peerID)
     }
 
     private func handleRemoteUnenroll(peerID: String) {
@@ -499,18 +576,21 @@ public final class FleetNodeController {
     }
 
     /// Only the Mac that removed this one can restore the link, and only with the identity it was paired with.
-    private func handleRelinkRequest(_ env: SignedStatusEnvelope<FleetRosterSnapshot>) -> Bool {
+    private func handleRelinkRequest(_ env: SignedStatusEnvelope<RelinkStatement>) -> Bool {
         if nodes.contains(where: { $0.id == env.signerNodeID && $0.tlsFingerprint == env.tlsFingerprint }) {
+            removedByPeers[env.signerNodeID] = nil
             return true // it never heard of the removal
         }
-        guard let record = removedByPeers[env.signerNodeID], record.tlsFingerprint == env.tlsFingerprint else {
+        guard let record = removedByPeers[env.signerNodeID], record.tlsFingerprint == env.tlsFingerprint,
+              record.publicKeyBase64.isEmpty || record.publicKeyBase64 == env.signerPublicKeyBase64 else {
             return false
         }
         removedByPeers[record.id] = nil
         unenrolledIDs.remove(record.id)
         nodes.append(record.toOfflineFleetNode())
         appendEvent("\(nodes[nodes.count - 1].effectiveName) linked again", tone: .success)
-        integrateRemoteRoster(env.payload)
+        persist()
+        recomputeDerivedState()
         return true
     }
 
@@ -564,6 +644,7 @@ public final class FleetNodeController {
             state.undo = undoStack.map { $0.toPersisted() }
             state.removedByPeers = Array(removedByPeers.values)
             state.pendingRelinkIDs = Array(pendingRelinkIDs)
+            state.pairedProtectedIDs = pairedProtectedIDs.mapValues { $0.sorted() }
         }
     }
 

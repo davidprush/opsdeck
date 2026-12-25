@@ -1,0 +1,177 @@
+{
+  "features": [
+    "refractivity",
+    "specular-location"
+  ],
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "extended-srgb:0.89412,0.92157,0.95686,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "extended-srgb:0.05098,0.06667,0.09020,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "DeckFrame",
+      "layers": [
+        {
+          "name": "Frame",
+          "image-name": "layer-deck-frame.svg",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:0.12157,0.43529,0.92157,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.26667,0.57647,0.97255,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.90196,0.92941,0.94902,1.00000"
+              }
+            }
+          ],
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "specular": true,
+      "specular-highlight-placement": "outside",
+      "translucency": {
+        "enabled": true,
+        "value": 0.08
+      },
+      "lighting": "combined"
+    },
+    {
+      "name": "FleetPanels",
+      "layers": [
+        {
+          "name": "PanelLeft",
+          "image-name": "layer-panel-left.svg",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:0.17647,0.64314,0.30588,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.24706,0.72549,0.31373,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.83137,0.85882,0.89020,1.00000"
+              }
+            }
+          ],
+          "glass": false
+        },
+        {
+          "name": "PanelCenter",
+          "image-name": "layer-panel-center.svg",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:0.12157,0.43529,0.92157,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.26667,0.57647,0.97255,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.86000,0.89000,0.92000,1.00000"
+              }
+            }
+          ],
+          "glass": false
+        },
+        {
+          "name": "PanelRight",
+          "image-name": "layer-panel-right.svg",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:0.82353,0.60000,0.13333,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.82353,0.60000,0.13333,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.78000,0.81000,0.84000,1.00000"
+              }
+            }
+          ],
+          "glass": false
+        },
+        {
+          "name": "RoleRail",
+          "image-name": "layer-role-rail.svg",
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:0.54902,0.34510,0.86275,1.00000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.73725,0.54902,1.00000,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.90196,0.92941,0.94902,1.00000"
+              }
+            }
+          ],
+          "glass": true
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.25
+      },
+      "specular": true,
+      "specular-highlight-placement": "outside",
+      "translucency": {
+        "enabled": true,
+        "value": 0.06
+      },
+      "lighting": "combined"
+    }
+  ],
+  "supported-platforms": {
+    "circles": [],
+    "squares": "shared"
+  }
+}

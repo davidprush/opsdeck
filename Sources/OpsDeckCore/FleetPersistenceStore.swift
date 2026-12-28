@@ -20,6 +20,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
     public var hardwareSummary: String
     public var memoryTotalGB: Double
     public var hostAddress: String
+    public var alternateAddresses: [String]?
     public var port: UInt16
     public var linkType: LinkType
     public var linkDetail: String
@@ -42,6 +43,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         hardwareSummary: String = "",
         memoryTotalGB: Double,
         hostAddress: String,
+        alternateAddresses: [String]? = nil,
         port: UInt16,
         linkType: LinkType,
         linkDetail: String = "",
@@ -60,6 +62,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.hardwareSummary = hardwareSummary
         self.memoryTotalGB = memoryTotalGB
         self.hostAddress = hostAddress
+        self.alternateAddresses = alternateAddresses
         self.port = port
         self.linkType = linkType
         self.linkDetail = linkDetail
@@ -80,6 +83,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.hardwareSummary = node.hardwareSummary
         self.memoryTotalGB = node.memoryTotalGB
         self.hostAddress = node.hostAddress
+        self.alternateAddresses = node.alternateAddresses.isEmpty ? nil : node.alternateAddresses
         self.port = node.port
         self.linkType = node.linkType
         self.linkDetail = node.linkDetail
@@ -92,6 +96,14 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
     }
 
     public func toOfflineFleetNode() -> FleetNode {
+        toFleetNode(reachability: .unavailable, consecutiveMisses: OpsDeckConstants.missThresholdForOffline)
+    }
+
+    public func toCheckingFleetNode() -> FleetNode {
+        toFleetNode(reachability: .checking, consecutiveMisses: 0)
+    }
+
+    private func toFleetNode(reachability: NodeReachability, consecutiveMisses: Int) -> FleetNode {
         FleetNode(
             id: id,
             displayName: displayName,
@@ -101,6 +113,7 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
             hardwareSummary: hardwareSummary,
             memoryTotalGB: memoryTotalGB,
             hostAddress: hostAddress,
+            alternateAddresses: alternateAddresses ?? [],
             port: port,
             linkType: linkType,
             linkDetail: linkDetail,
@@ -108,8 +121,8 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
             tlsFingerprint: tlsFingerprint,
             publicKeyBase64: publicKeyBase64,
             isLocal: false,
-            reachability: .unavailable,
-            consecutiveMisses: OpsDeckConstants.missThresholdForOffline,
+            reachability: reachability,
+            consecutiveMisses: consecutiveMisses,
             lastSeen: lastSeen,
             telemetry: NodeTelemetrySnapshot(ramTotalGB: memoryTotalGB),
             runsHeadless: kindVerified == true ? runsHeadless : nil,
@@ -182,6 +195,8 @@ public struct PersistedFleetState: Codable, Equatable, Sendable {
     public var pairedProtectedIDs: [String: [String]]?
     /// Set once the one-time move of a saved HUDdy or HUDdy Slate look to System has been done.
     public var themeSystemMoved: Bool?
+    /// Opt-in flag allowing authenticated remote peers to send Terminate/Kill process actions. Defaults to false (read-only).
+    public var allowRemoteProcessControl: Bool?
 
     public init(
         schemaVersion: Int = 1,

@@ -69,9 +69,14 @@ public struct SettingsTabView: View {
             HStack {
                 DeckSectionLabel(text: "DISCOVERED NEARBY MACS (\(vm.discoveredPeers.count))", color: p.textSecondary, size: m.f(10))
                 Spacer(minLength: 4)
+                DeckButton(title: "Headless Setup…", foreground: p.textPrimary, fill: p.card, stroke: p.borderStrong,
+                           size: m.f(11.5), height: m.s(29), fillsWidth: false) {
+                    vm.showHeadlessSetupSheet = true
+                }
                 DeckButton(title: "+ Add Mac (6-Digit Code)", foreground: .white, fill: p.blue, stroke: p.blue,
                            size: m.f(12), height: m.s(29), fillsWidth: false) {
                     vm.pairErrorMessage = nil
+                    vm.pairErrorIsTimeout = false
                     vm.showAddMacSheet = true
                 }
             }
@@ -174,6 +179,26 @@ public struct SettingsTabView: View {
                 }
                 Spacer(minLength: 4)
                 Toggle("Show HiveDeck swarm-status tile", isOn: Binding(get: { vm.showHiveDeckTile }, set: { vm.setShowHiveDeckTile($0) }))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Allow remote process control (opt-in)")
+                        .font(.system(size: m.f(12.5, floor: 10.5)))
+                        .foregroundStyle(p.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(vm.allowRemoteProcessControl
+                         ? "Linked Macs may request Terminate/Kill with confirmation"
+                         : "Read-only for remote Macs (default)")
+                        .font(.system(size: m.f(11, floor: 9.5)))
+                        .foregroundStyle(p.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 4)
+                Toggle("Allow remote process control", isOn: Binding(get: { vm.allowRemoteProcessControl }, set: { vm.setAllowRemoteProcessControl($0) }))
                     .labelsHidden()
                     .toggleStyle(.switch)
             }

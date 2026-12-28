@@ -174,7 +174,9 @@ struct HeadlessNodeTests {
         }
         let elsewhere = FleetRosterSnapshot(fleetEpoch: 9, members: [RosterMemberEntry(node: peer("b", name: "B", host: "b.other"))])
         #expect(merge([local, peer("b", name: "B", host: "b.local")], elsewhere, epoch: 1).nodes[1].hostAddress == "b.local")
-        #expect(merge([local, peer("b", name: "B", online: false, host: "b.local")], elsewhere, epoch: 1).nodes[1].hostAddress == "b.other")
+        let mergedOffline = merge([local, peer("b", name: "B", online: false, host: "b.local")], elsewhere, epoch: 1).nodes[1]
+        #expect(mergedOffline.hostAddress == "b.local")
+        #expect(mergedOffline.alternateAddresses.contains("b.other"))
 
         // A removal arrives, and an older roster cannot bring the Mac back.
         let removal = FleetRosterSnapshot(fleetEpoch: 5, members: [], unenrolledIDs: ["b"])

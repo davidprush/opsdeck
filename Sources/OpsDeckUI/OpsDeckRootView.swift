@@ -5,9 +5,11 @@ import OpsDeckHealth
 
 public struct OpsDeckRootView: View {
     @Bindable public var vm: OpsDeckViewModel
+    public let inlineSheetsForSnapshot: Bool
 
-    public init(vm: OpsDeckViewModel) {
+    public init(vm: OpsDeckViewModel, inlineSheetsForSnapshot: Bool = false) {
         self.vm = vm
+        self.inlineSheetsForSnapshot = inlineSheetsForSnapshot
     }
 
     public var body: some View {
@@ -21,7 +23,11 @@ public struct OpsDeckRootView: View {
                 Group {
                     switch vm.activeTab {
                     case .fleet:
-                        FleetTabView(vm: vm, compact: compact)
+                        if let inspected = vm.inspectedNode {
+                            SystemInspectorView(vm: vm, node: inspected)
+                        } else {
+                            FleetTabView(vm: vm, compact: compact)
+                        }
                     case .roles:
                         RolesTabView(vm: vm)
                     case .health:
@@ -39,7 +45,43 @@ public struct OpsDeckRootView: View {
             .padding(.horizontal, compact ? 12 : 16)
             .padding(.vertical, compact ? 10 : 12)
             .frame(width: geo.size.width, height: geo.size.height)
-            .background(p.isMac ? Color.clear : p.bg)
+            .background {
+                if p.isMac {
+                    if inlineSheetsForSnapshot {
+                        ZStack {
+                            LinearGradient(
+                                colors: vm.resolvedTheme == .light
+                                    ? [Color(hex: 0xdce7f5), Color(hex: 0xebe6f2), Color(hex: 0xdde8ef)]
+                                    : [Color(hex: 0x101826), Color(hex: 0x1a1524), Color(hex: 0x121c22)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                            p.bg.opacity(vm.resolvedTheme == .light ? 0.72 : 0.62)
+                        }
+                    } else {
+                        Color.clear
+                    }
+                } else {
+                    p.bg
+                }
+            }
+            .overlay {
+                if inlineSheetsForSnapshot && (vm.showAddMacSheet || vm.showHeadlessSetupSheet) {
+                    ZStack {
+                        Color.black.opacity(vm.resolvedTheme == .light ? 0.25 : 0.45)
+                        Group {
+                            if vm.showAddMacSheet {
+                                AddMacSheet(vm: vm)
+                            } else if vm.showHeadlessSetupSheet {
+                                HeadlessSetupSheet(vm: vm)
+                            }
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.borderStrong, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+                    }
+                }
+            }
         }
         // The macOS looks blend the title bar into the window. The HUD looks keep the standard one.
         .containerBackground(for: .window) {
@@ -54,8 +96,11 @@ public struct OpsDeckRootView: View {
         }
         .toolbarBackgroundVisibility(p.isMac ? .hidden : .automatic, for: .windowToolbar)
         .preferredColorScheme(vm.resolvedTheme == .light ? .light : .dark)
-        .sheet(isPresented: $vm.showAddMacSheet) {
+        .sheet(isPresented: Binding(get: { !inlineSheetsForSnapshot && vm.showAddMacSheet }, set: { vm.showAddMacSheet = $0 })) {
             AddMacSheet(vm: vm)
+        }
+        .sheet(isPresented: Binding(get: { !inlineSheetsForSnapshot && vm.showHeadlessSetupSheet }, set: { vm.showHeadlessSetupSheet = $0 })) {
+            HeadlessSetupSheet(vm: vm)
         }
         .sheet(item: Binding(
             get: { vm.pendingRoleAction.map(IdentifiableRoleAction.init) },
@@ -80,69 +125,87 @@ public struct OpsDeckRootView: View {
 
     @ViewBuilder
     private func headerBar(p: OpsDeckPalette, compact: Bool) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            if p.isMac {
-                Image(nsImage: NSApplication.shared.applicationIconImage)
-                    .resizable()
-                    .frame(width: 34, height: 34)
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                if !p.isMac { HStack(spacing: 6) {
-                    Text("FLEET OPERATIONS")
-                        .font(.system(size: 9, weight: .semibold, design: p.mono))
-                        .foregroundStyle(p.blue)
-                    Text("·")
-                        .font(.system(size: 9, design: p.mono))
-                        .foregroundStyle(p.textMuted)
-                    Text("NATIVE")
-                        .font(.system(size: 9, weight: .semibold, design: p.mono))
-                        .foregroundStyle(p.cyan)
-                } }
-                Text("OpsDeck")
-                    .font(.system(size: compact ? 19 : 22, weight: .bold))
-                    .foregroundStyle(p.textPrimary)
-                if !compact {
-                    Text("Fleet roles · monitor & plan · health & alerts — native SwiftUI · standalone")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(p.textSecondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: p.isMac ? 2 : compact ? 10 : 18) {
-                ForEach(OpsDeckTab.allCases) { tab in
-                    Button {
-                        vm.activeTab = tab
-                    } label: {
-                        if p.isMac {
-                            Text(p.chrome(tab.rawValue))
-                                .font(.system(size: compact ? 11.5 : 12.5, weight: .medium))
-                                .foregroundStyle(vm.activeTab == tab ? .white : p.textPrimary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(vm.activeTab == tab ? p.blue : Color.clear)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
-                        } else { VStack(spacing: 4) {
-                            Text(tab.rawValue)
-                                .font(.system(size: compact ? 10.5 : 11.5, weight: vm.activeTab == tab ? .bold : .semibold, design: p.mono))
-                                .foregroundStyle(vm.activeTab == tab ? p.blue : p.textSecondary)
-                            Rectangle()
-                                .fill(vm.activeTab == tab ? p.blue : Color.clear)
-                                .frame(height: 2)
-                        } }
+        let tabsView = HStack(spacing: p.isMac ? 2 : compact ? 10 : 18) {
+            ForEach(OpsDeckTab.allCases) { tab in
+                Button {
+                    if vm.inspectedNodeID != nil {
+                        vm.closeInspector()
                     }
-                    .buttonStyle(.plain)
+                    vm.activeTab = tab
+                } label: {
+                    if p.isMac {
+                        Text(p.chrome(tab.rawValue))
+                            .font(.system(size: compact ? 11.5 : 12.5, weight: .medium))
+                            .foregroundStyle(vm.activeTab == tab ? .white : p.textPrimary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(vm.activeTab == tab ? p.blue : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    } else { VStack(spacing: 4) {
+                        Text(tab.rawValue)
+                            .font(.system(size: compact ? 10.5 : 11.5, weight: vm.activeTab == tab ? .bold : .semibold, design: p.mono))
+                            .foregroundStyle(vm.activeTab == tab ? p.blue : p.textSecondary)
+                        Rectangle()
+                            .fill(vm.activeTab == tab ? p.blue : Color.clear)
+                            .frame(height: 2)
+                    } }
                 }
+                .buttonStyle(.plain)
             }
+        }
 
-            Spacer(minLength: 8)
+        if compact {
+            HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    if p.isMac {
+                        Image(nsImage: NSApplication.shared.applicationIconImage)
+                            .resizable()
+                            .frame(width: 28, height: 28)
+                            .accessibilityHidden(true)
+                    }
+                    Text("OpsDeck")
+                        .font(.system(size: 19, weight: .bold))
+                        .foregroundStyle(p.textPrimary)
+                }
+                Spacer(minLength: 4)
+                tabsView
+                Spacer(minLength: 4)
+            }
+        } else {
+            ZStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 12) {
+                    HStack(alignment: .center, spacing: 10) {
+                        if p.isMac {
+                            Image(nsImage: NSApplication.shared.applicationIconImage)
+                                .resizable()
+                                .frame(width: 34, height: 34)
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            if !p.isMac { HStack(spacing: 6) {
+                                Text("FLEET OPERATIONS")
+                                    .font(.system(size: 9, weight: .semibold, design: p.mono))
+                                    .foregroundStyle(p.blue)
+                                Text("·")
+                                    .font(.system(size: 9, design: p.mono))
+                                    .foregroundStyle(p.textMuted)
+                                Text("NATIVE")
+                                    .font(.system(size: 9, weight: .semibold, design: p.mono))
+                                    .foregroundStyle(p.cyan)
+                            } }
+                            Text("OpsDeck")
+                                .font(.system(size: 22, weight: .bold))
+                                .foregroundStyle(p.textPrimary)
+                            Text("Fleet roles · monitor & plan · health & alerts")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(p.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
 
-            HStack(spacing: 12) {
-                if !compact {
+                    Spacer(minLength: 12)
+
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(p.chrome("FLEET · \(vm.nodes.count) LINKED"))
                             .font(.system(size: 9.5, weight: .semibold, design: p.mono))
@@ -152,6 +215,7 @@ public struct OpsDeckRootView: View {
                             .foregroundStyle(p.textPrimary)
                     }
                 }
+                tabsView
             }
         }
     }

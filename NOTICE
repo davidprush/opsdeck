@@ -1,0 +1,116 @@
+OpsDeck
+Copyright (c) 2026 David P. Rush
+
+OpsDeck is licensed under the MIT License. See LICENSE and LICENSES/MIT.txt.
+
+Third-party components resolved by Swift Package Manager (Package.resolved)
+and vendored inside those packages are listed below. Full license texts, and
+upstream NOTICE files where the upstream package provides one, are in LICENSES/.
+
+Resolved Swift packages
+-----------------------
+- EventSource 1.6.1
+  https://github.com/mattt/EventSource
+  Copyright 2025 Mattt (https://mat.tt)
+  License: MIT
+  File: LICENSES/EventSource-LICENSE.md
+
+- mlx-swift 0.33.1
+  https://github.com/ml-explore/mlx-swift
+  Copyright (c) 2023 ml-explore
+  License: MIT
+  File: LICENSES/mlx-swift-LICENSE.txt
+  Vendored inside mlx-swift (Source/Cmlx):
+  - mlx
+    Copyright (c) 2023 Apple Inc.
+    License: MIT
+    File: LICENSES/mlx-LICENSE.txt
+  - mlx-c
+    Copyright (c) 2023 ml-explore
+    License: MIT
+    File: LICENSES/mlx-c-LICENSE.txt
+  - {fmt} 12.1.0
+    https://github.com/fmtlib/fmt
+    Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
+    License: MIT
+    File: LICENSES/fmt-LICENSE.txt
+    Documentation license text shipped by {fmt}: LICENSES/fmt-python-license.txt
+  - nlohmann/json 3.11.3
+    https://github.com/nlohmann/json
+    Copyright (c) 2013-2022 Niels Lohmann
+    License: MIT
+    File: LICENSES/nlohmann-json-LICENSE.MIT.txt
+  - metal-cpp
+    https://developer.apple.com/metal/cpp/
+    License: Apache License 2.0
+    File: LICENSES/metal-cpp-LICENSE.txt
+
+- mlx-swift-lm 3.33.0
+  https://github.com/ml-explore/mlx-swift-lm
+  Copyright (c) 2024 ml-explore
+  License: MIT
+  File: LICENSES/mlx-swift-lm-LICENSE.txt
+  Vendored inside mlx-swift-lm (Libraries/MLXCXGrammar/xgrammar):
+  - XGrammar
+    Copyright (c) 2024 by XGrammar Contributors
+    License: Apache License 2.0
+    Files: LICENSES/xgrammar-LICENSE.txt, LICENSES/xgrammar-NOTICE.txt
+
+- swift-asn1 1.8.1
+  https://github.com/apple/swift-asn1
+  Copyright 2022 The SwiftASN1 Project
+  License: Apache License 2.0
+  Files: LICENSES/swift-asn1-LICENSE.txt, LICENSES/swift-asn1-NOTICE.txt
+
+- swift-collections 1.7.8
+  https://github.com/apple/swift-collections
+  License: Apache License 2.0
+  File: LICENSES/swift-collections-LICENSE.txt
+  Upstream NOTICE: none in the resolved checkout.
+
+- swift-crypto 4.5.2
+  https://github.com/apple/swift-crypto
+  Copyright 2019 The SwiftCrypto Project
+  License: Apache License 2.0
+  Files: LICENSES/swift-crypto-LICENSE.txt, LICENSES/swift-crypto-NOTICE.txt
+
+- swift-huggingface 0.13.0
+  https://github.com/huggingface/swift-huggingface
+  License: Apache License 2.0
+  File: LICENSES/swift-huggingface-LICENSE.txt
+  Upstream NOTICE: none in the resolved checkout.
+
+- swift-jinja 3.4.0
+  https://github.com/huggingface/swift-jinja
+  License: Apache License 2.0
+  File: LICENSES/swift-jinja-LICENSE.txt
+  Upstream NOTICE: none in the resolved checkout.
+
+- swift-numerics 1.1.1
+  https://github.com/apple/swift-numerics
+  License: Apache License 2.0
+  File: LICENSES/swift-numerics-LICENSE.txt
+  Upstream NOTICE: none in the resolved checkout.
+
+- swift-syntax 603.0.2
+  https://github.com/swiftlang/swift-syntax
+  License: Apache License 2.0
+  File: LICENSES/swift-syntax-LICENSE.txt
+  Upstream NOTICE: none in the resolved checkout.
+
+- swift-transformers 1.4.0
+  https://github.com/huggingface/swift-transformers
+  License: Apache License 2.0
+  File: LICENSES/swift-transformers-LICENSE.txt
+  Upstream NOTICE: none in the resolved checkout.
+
+- yyjson 0.13.0
+  https://github.com/ibireme/yyjson
+  Copyright (c) 2020 YaoYuan
+  License: MIT
+  File: LICENSES/yyjson-LICENSE.txt
+
+Apache License 2.0 text
+-----------------------
+A copy of the Apache License, Version 2.0 is stored at LICENSES/Apache-2.0.txt.
+Each Apache-2.0 component above also keeps the license file from its own checkout.

@@ -1,6 +1,8 @@
 import SwiftUI
+import AppKit
 import OpsDeckCore
 import OpsDeckRoles
+import OpsDeckNode
 
 struct AddMacSheet: View {
     @Bindable var vm: OpsDeckViewModel
@@ -80,18 +82,48 @@ struct AddMacSheet: View {
             }
 
             if let err = vm.pairErrorMessage {
-                Text(err)
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.red)
-                    .padding(8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(p.red.opacity(0.12))
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(err)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(p.red)
+
+                    if vm.pairErrorIsTimeout {
+                        Text("If the other Mac has macOS Application Firewall enabled, allow OpsDeck on port 47921:")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(p.textSecondary)
+                        let fwCmd = LaunchDaemon.firewallAllowCommand()
+                        HStack(spacing: 6) {
+                            Text(fwCmd)
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(p.textPrimary)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Copy") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(fwCmd, forType: .string)
+                            }
+                            .font(.system(size: 10, weight: .semibold))
+                        }
+                        .padding(6)
+                        .background(p.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p.red.opacity(0.12))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.red.opacity(0.35), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
             HStack {
                 Button("Cancel") {
                     vm.showAddMacSheet = false
+                }
+                Button("Headless Setup…") {
+                    vm.showAddMacSheet = false
+                    vm.showHeadlessSetupSheet = true
                 }
                 Spacer()
                 Button {
@@ -110,8 +142,172 @@ struct AddMacSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 440)
-        .background(p.card)
+        .frame(width: 470)
+        .background(ZStack { p.bg.opacity(0.96); p.card })
+    }
+}
+
+struct HeadlessSetupSheet: View {
+    @Bindable var vm: OpsDeckViewModel
+    @State private var useLaunchDaemon: Bool = true
+    @State private var remoteHost: String = "mini-headless.local"
+    @State private var remoteUser: String = "admin"
+    @State private var doctorReport: DoctorReport? = nil
+    @State private var copiedNotice: String? = nil
+
+    var body: some View {
+        let p = vm.palette
+        let setupCmd = generatedCommand
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("HEADLESS MAC SETUP ASSISTANT")
+                    .font(.system(size: 11, weight: .bold, design: p.mono))
+                    .foregroundStyle(p.purple)
+                Spacer()
+                DeckPill(text: useLaunchDaemon ? "BOOT-TIME DAEMON" : "ZERO-ADMIN AGENT", color: useLaunchDaemon ? p.purple : p.blue, size: 9)
+            }
+
+            Text("Run OpsDeck without a window on any headless Apple Silicon Mac. Choose boot-time LaunchDaemon (survives unattended reboots) or zero-admin LaunchAgent (starts at login).")
+                .font(.system(size: 11))
+                .foregroundStyle(p.textSecondary)
+
+            Picker("Startup Mode", selection: $useLaunchDaemon) {
+                Text("LaunchDaemon (boot-time, reboot-safe)").tag(true)
+                Text("LaunchAgent (zero-admin, at login)").tag(false)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("HEADLESS MAC HOSTNAME")
+                        .font(.system(size: 9, weight: .bold, design: p.mono))
+                        .foregroundStyle(p.textMuted)
+                    TextField("mini-headless.local", text: $remoteHost)
+                        .textFieldStyle(.roundedBorder)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("SSH USER")
+                        .font(.system(size: 9, weight: .bold, design: p.mono))
+                        .foregroundStyle(p.textMuted)
+                    TextField("admin", text: $remoteUser)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("GENERIC ANY-MAC SETUP & FIREWALL COMMAND")
+                        .font(.system(size: 9, weight: .bold, design: p.mono))
+                        .foregroundStyle(p.textMuted)
+                    Spacer()
+                    if let copiedNotice {
+                        Text(copiedNotice)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(p.green)
+                    }
+                    Button("Copy Command") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(setupCmd, forType: .string)
+                        copiedNotice = "Copied"
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                }
+                Text(setupCmd)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(p.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("LOCAL DIAGNOSTICS (OPSDECKCTL DOCTOR)")
+                        .font(.system(size: 9, weight: .bold, design: p.mono))
+                        .foregroundStyle(p.textMuted)
+                    Spacer()
+                    Button("Run Doctor") {
+                        doctorReport = vm.runLocalDoctor()
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                }
+
+                if let report = doctorReport {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(report.checks) { check in
+                            HStack(alignment: .top, spacing: 6) {
+                                Text(check.status == .pass ? "PASS" : (check.status == .warn ? "WARN" : "FAIL"))
+                                    .font(.system(size: 9, weight: .bold, design: p.mono))
+                                    .foregroundStyle(check.status == .pass ? p.green : (check.status == .warn ? p.amber : p.red))
+                                    .frame(width: 34, alignment: .leading)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("\(check.name): \(check.summary)")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(p.textPrimary)
+                                    if let rem = check.remediation {
+                                        Text(rem)
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundStyle(p.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    Text("Click Run Doctor to inspect listener port 47921, macOS Application Firewall (socketfilterfw), code signature, and active interfaces.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(p.textSecondary)
+                }
+            }
+
+            HStack {
+                Spacer()
+                Button {
+                    vm.showHeadlessSetupSheet = false
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                        .background(p.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .frame(width: 560)
+        .background(ZStack { p.bg.opacity(0.96); p.card })
+        .onAppear {
+            if doctorReport == nil {
+                doctorReport = vm.runLocalDoctor()
+            }
+        }
+    }
+
+    private var generatedCommand: String {
+        let host = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "mini-headless.local" : remoteHost
+        let user = remoteUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "admin" : remoteUser
+        let ctl = "/Applications/OpsDeck.app/Contents/MacOS/opsdeckctl"
+        let startCmd = useLaunchDaemon
+            ? "sudo \(ctl) daemon install --user \(user)"
+            : "\(ctl) agent install"
+        let fwCmd = LaunchDaemon.firewallAllowCommand(binaryPath: ctl)
+        return """
+        ssh \(user)@\(host) '\(startCmd) && \(fwCmd) && \(ctl) doctor && \(ctl) pair'
+        """
     }
 }
 

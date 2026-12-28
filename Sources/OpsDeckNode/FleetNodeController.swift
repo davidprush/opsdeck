@@ -39,6 +39,10 @@ public final class FleetNodeController {
     /// What runs this node: the OpsDeck app, or opsdeckctl serve.
     public let nodeKind: NodeKind
     @ObservationIgnored private let telemetryCollector = UserlandTelemetryCollector()
+    @ObservationIgnored public let detailCollector = DetailTelemetryCollector()
+    public private(set) var allowRemoteProcessControl: Bool = false
+    @ObservationIgnored private let sharedRemoteProcessControl = SharedBool(false)
+    @ObservationIgnored private var seenProcessActionNonces: Set<String> = []
     @ObservationIgnored private let sharedRoster = SharedRoster()
     @ObservationIgnored private var removedByPeers: [String: PersistedPeerRecord] = [:]
     @ObservationIgnored private var pendingRelinkIDs: Set<String> = []
@@ -86,6 +90,8 @@ public final class FleetNodeController {
         removedByPeers = Dictionary((state.removedByPeers ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         pendingRelinkIDs = Set(state.pendingRelinkIDs ?? [])
         pairedProtectedIDs = (state.pairedProtectedIDs ?? [:]).mapValues(Set.init)
+        allowRemoteProcessControl = state.allowRemoteProcessControl ?? false
+        sharedRemoteProcessControl.value = allowRemoteProcessControl
 
         let info = LocalHostDetector.detect()
         let link = InterfaceClassifier.preferredLinkType()
@@ -110,7 +116,7 @@ public final class FleetNodeController {
         )
         nodes = [localNode] + state.peers
             .filter { $0.id != localNodeID && !unenrolledIDs.contains($0.id) }
-            .map { $0.toOfflineFleetNode() }
+            .map { $0.toCheckingFleetNode() }
         rolePlan = RolePlanSnapshot(roles: state.roles.map(FleetRole.fromPersisted), assignments: state.roleAssignments)
         recomputeDerivedState()
     }
@@ -137,7 +143,19 @@ public final class FleetNodeController {
         // The link service calls the providers on its own threads, so they must not touch this main-actor object.
         service.nodeKind = nodeKind
         service.telemetryProvider = { [telemetryCollector] in telemetryCollector.sample() }
+        service.detailTelemetryProvider = { [detailCollector, localNodeID, sharedRemoteProcessControl] in
+            detailCollector.sample(nodeID: localNodeID, remoteProcessControlAllowed: sharedRemoteProcessControl.value)
+        }
+        service.onProcessActionRequested = { [weak self] env in
+            await self?.handleRemoteProcessAction(env) ?? ProcessActionResponse(pid: env.payload.pid, accepted: false, reason: "Node unavailable.")
+        }
         service.rosterProvider = { [sharedRoster] in sharedRoster.value }
+        service.knownPeerPublicKeysProvider = { [sharedRoster, localNodeID] in
+            Set(sharedRoster.value.members.compactMap { member in
+                guard member.nodeID != localNodeID, !member.publicKeyBase64.isEmpty else { return nil }
+                return member.publicKeyBase64
+            })
+        }
         service.onPeerPaired = { [weak self] outcome in
             Task { @MainActor [weak self] in self?.integratePairedPeer(outcome) }
         }
@@ -166,8 +184,8 @@ public final class FleetNodeController {
             Task { @MainActor [weak self] in self?.discoveredPeers = peers }
         }
         linkService = service
-        startProbeLoop()
         try service.start(enableBonjour: enableBonjour)
+        startProbeLoop()
     }
 
     public func stop() {
@@ -184,37 +202,138 @@ public final class FleetNodeController {
         probeTask?.cancel()
         probeTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(OpsDeckConstants.probeIntervalSeconds))
                 guard !Task.isCancelled, let self else { break }
                 await self.checkFleet()
+                try? await Task.sleep(for: .seconds(OpsDeckConstants.probeIntervalSeconds))
             }
         }
     }
 
-    /// Samples this Mac and asks every linked Mac for its status.
+    public func setAllowRemoteProcessControl(_ allowed: Bool) {
+        allowRemoteProcessControl = allowed
+        sharedRemoteProcessControl.value = allowed
+        save { $0.allowRemoteProcessControl = allowed }
+        appendEvent(allowed ? "Remote process control opted in" : "Remote process control set to read-only", tone: .info)
+    }
+
+    /// Protocol v2: On-demand detailed telemetry for an open System Inspector.
+    public func requestDetailTelemetry(for nodeID: String) async -> DetailTelemetryFetchResult {
+        if nodeID == localNodeID {
+            let snap = detailCollector.sample(nodeID: localNodeID, remoteProcessControlAllowed: allowRemoteProcessControl)
+            return .snapshot(snap)
+        }
+        guard let peer = nodes.first(where: { $0.id == nodeID && !$0.isLocal }) else {
+            return .unavailable("Mac is no longer in the fleet.")
+        }
+        guard peer.isOnline || peer.isChecking else {
+            return .unavailable("\(peer.effectiveName) is currently unavailable.")
+        }
+        guard let service = linkService else {
+            return .unavailable("Link service is not active.")
+        }
+        let result = await service.requestDetailTelemetry(from: peer)
+        if case .snapshot = result, let sticky = service.stickyEndpoint(for: peer.id) {
+            promoteWorkingEndpoint(host: sticky.host, port: sticky.port, for: peer.id)
+        }
+        return result
+    }
+
+    /// Protocol v2: Perform a Terminate/Kill action locally, or remotely only when peer opted in.
+    public func performProcessAction(
+        pid: Int32,
+        signal: ProcessSignal,
+        on nodeID: String
+    ) async -> ProcessActionResponse {
+        if nodeID == localNodeID {
+            return executeLocalProcessSignal(pid: pid, signal: signal)
+        }
+        guard let peer = nodes.first(where: { $0.id == nodeID && !$0.isLocal }) else {
+            return ProcessActionResponse(pid: pid, accepted: false, reason: "Target Mac not found.")
+        }
+        guard let service = linkService else {
+            return ProcessActionResponse(pid: pid, accepted: false, reason: "Link service is not active.")
+        }
+        do {
+            return try await service.sendProcessAction(ProcessActionRequest(pid: pid, signal: signal), to: peer)
+        } catch {
+            return ProcessActionResponse(pid: pid, accepted: false, reason: error.localizedDescription)
+        }
+    }
+
+    /// Enforces the approved Remote Process Policy on incoming signed process action requests.
+    public func handleRemoteProcessAction(_ env: SignedStatusEnvelope<ProcessActionRequest>) -> ProcessActionResponse {
+        let req = env.payload
+        guard allowRemoteProcessControl else {
+            return ProcessActionResponse(pid: req.pid, accepted: false, reason: "Read-only on remote Mac (remote process control is disabled).")
+        }
+        guard !unenrolledIDs.contains(env.signerNodeID),
+              isFromLinkedMac(signerNodeID: env.signerNodeID, fingerprint: env.tlsFingerprint, publicKey: env.signerPublicKeyBase64) else {
+            return ProcessActionResponse(pid: req.pid, accepted: false, reason: "Sender is not an authorized linked Mac.")
+        }
+        guard !req.nonce.isEmpty, !seenProcessActionNonces.contains(req.nonce) else {
+            return ProcessActionResponse(pid: req.pid, accepted: false, reason: "Duplicate or missing process action nonce.")
+        }
+        guard abs(Date().timeIntervalSince(req.timestamp)) <= 120 else {
+            return ProcessActionResponse(pid: req.pid, accepted: false, reason: "Process action request expired.")
+        }
+        seenProcessActionNonces.insert(req.nonce)
+        return executeLocalProcessSignal(pid: req.pid, signal: req.signal)
+    }
+
+    public func executeLocalProcessSignal(pid: Int32, signal: ProcessSignal) -> ProcessActionResponse {
+        guard pid > 1 else {
+            return ProcessActionResponse(pid: pid, accepted: false, reason: "Refusing to signal system PID \(pid).")
+        }
+        guard pid != getpid() else {
+            return ProcessActionResponse(pid: pid, accepted: false, reason: "Refusing to terminate OpsDeck itself.")
+        }
+        if kill(pid, signal.posixSignal) == 0 {
+            appendEvent("Sent \(signal.label) to PID \(pid)", tone: .warning)
+            return ProcessActionResponse(pid: pid, accepted: true, reason: nil)
+        }
+        let msg = String(cString: strerror(errno))
+        return ProcessActionResponse(pid: pid, accepted: false, reason: "Signal failed: \(msg)")
+    }
+
+    /// Samples this Mac and asks every linked Mac for its status concurrently.
     public func checkFleet() async {
         guard isLive else { return }
+        let localSample = telemetryCollector.sample()
         nodes = FleetRosterCoordinator.recordProbeSuccess(
             nodeID: localNodeID,
-            telemetry: telemetryCollector.sample(),
+            telemetry: localSample,
             rttMs: 0,
             in: nodes
         )
         if let service = linkService {
-            for peer in nodes where !peer.isLocal {
-                await check(peer, with: service)
+            let peers = nodes.filter { !$0.isLocal }
+            await withTaskGroup(of: (FleetNode, Result<(telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16), Error>).self) { group in
+                for peer in peers {
+                    group.addTask {
+                        do {
+                            let res = try await service.probePeerStatus(node: peer, localStatus: localSample)
+                            return (peer, .success(res))
+                        } catch {
+                            return (peer, .failure(error))
+                        }
+                    }
+                }
+                for await (peer, outcome) in group {
+                    await applyProbeOutcome(outcome, for: peer, service: service)
+                }
             }
         }
         lastCheckAt = Date()
         recomputeDerivedState()
     }
 
-    private func check(_ peer: FleetNode, with service: OpsDeckLinkService) async {
-        do {
-            let result = try await service.probePeerStatus(
-                node: peer,
-                localStatus: nodes.first(where: \.isLocal)?.telemetry
-            )
+    private func applyProbeOutcome(
+        _ outcome: Result<(telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16), Error>,
+        for peer: FleetNode,
+        service: OpsDeckLinkService
+    ) async {
+        switch outcome {
+        case .success(let result):
             guard nodes.contains(where: { $0.id == peer.id }) else { return } // removed while it answered
             nodes = FleetRosterCoordinator.recordProbeSuccess(
                 nodeID: peer.id,
@@ -222,7 +341,12 @@ public final class FleetNodeController {
                 rttMs: result.rttMs,
                 in: nodes
             )
+            promoteWorkingEndpoint(host: result.resolvedHost, port: result.resolvedPort, for: peer.id)
             recordVerifiedKind(result.verifiedHeadless, for: peer.id)
+            if let idx = nodes.firstIndex(where: { $0.id == peer.id }), result.linkType != .unknown {
+                nodes[idx].linkType = result.linkType
+                nodes[idx].linkDetail = "via \(result.linkType.badgeLabel)"
+            }
             if !peer.isOnline {
                 appendEvent("\(peer.effectiveName) online", tone: .success)
             }
@@ -232,12 +356,32 @@ public final class FleetNodeController {
             if let remoteRoster = result.roster?.payload {
                 integrateRemoteRoster(remoteRoster, from: peer.id)
             }
-        } catch {
+            recomputeDerivedState()
+        case .failure:
             nodes = FleetRosterCoordinator.recordProbeFailure(nodeID: peer.id, in: nodes)
             if peer.isOnline, let updated = nodes.first(where: { $0.id == peer.id }), !updated.isOnline {
                 appendEvent("\(updated.effectiveName) unavailable · greyed", tone: .warning)
             }
+            recomputeDerivedState()
         }
+    }
+
+    private func promoteWorkingEndpoint(host: String, port: UInt16, for peerID: String) {
+        guard let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }) else { return }
+        let oldHost = nodes[idx].hostAddress
+        let oldPort = nodes[idx].port
+        guard oldHost != host || oldPort != port else { return }
+        var alts = nodes[idx].alternateAddresses.filter { $0 != host }
+        if !oldHost.isEmpty, !InterfaceClassifier.isLoopbackAddress(oldHost), !alts.contains(oldHost) {
+            alts.insert(oldHost, at: 0)
+        }
+        if alts.count > 6 {
+            alts = Array(alts.prefix(6))
+        }
+        nodes[idx].hostAddress = host
+        nodes[idx].port = port
+        nodes[idx].alternateAddresses = alts
+        persist()
     }
 
     /// A linked Mac sent its status and kind statement to this one.
@@ -666,5 +810,16 @@ private final class SharedRoster: @unchecked Sendable {
     var value: FleetRosterSnapshot {
         get { lock.withLock { stored } }
         set { lock.withLock { stored = newValue } }
+    }
+}
+
+
+private final class SharedBool: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Bool
+    init(_ initial: Bool) { storage = initial }
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return storage }
+        set { lock.lock(); storage = newValue; lock.unlock() }
     }
 }

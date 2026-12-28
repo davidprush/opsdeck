@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/OpsDeck.app"
 DMG_STAGING="$DIST_DIR/dmg-staging"
-DMG_PATH="$DIST_DIR/OpsDeck.dmg"
+DMG_PATH="${OPSDECK_DMG_OUT:-$DIST_DIR/OpsDeck-2.0.3.dmg}"
 
 echo "=== Building standalone native mlx-swift OpsDeck release binary (-j 2 to respect swap cap) ==="
 cd "$ROOT_DIR"
@@ -67,9 +67,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>2.0.3</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>203</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -120,6 +120,20 @@ if [ ! -s "$APP_DIR/Contents/Resources/AppIcon.icns" ]; then
   exit 1
 fi
 echo "Bundled AppIcon.icns ($(ls -lh "$APP_DIR/Contents/Resources/AppIcon.icns" | awk '{print $5}'))"
+
+echo "=== Bundling LICENSE, NOTICE and LICENSES into OpsDeck.app ==="
+LIC_DIR="$APP_DIR/Contents/Resources/Licenses"
+rm -rf "$LIC_DIR"
+mkdir -p "$LIC_DIR/LICENSES"
+cp "$ROOT_DIR/LICENSE" "$LIC_DIR/LICENSE"
+cp "$ROOT_DIR/NOTICE" "$LIC_DIR/NOTICE"
+cp -R "$ROOT_DIR/LICENSES/." "$LIC_DIR/LICENSES/"
+chmod 755 "$LIC_DIR" "$LIC_DIR/LICENSES"
+find "$LIC_DIR" -type f -exec chmod 644 {} +
+if [ ! -s "$LIC_DIR/LICENSE" ] || [ ! -s "$LIC_DIR/NOTICE" ]; then
+  echo "ERROR: LICENSE or NOTICE missing from app bundle" >&2
+  exit 1
+fi
 
 echo "=== Ad-hoc codesigning OpsDeck.app (zero password prompts) ==="
 codesign --force --sign - --identifier com.opsdeck.ctl "$APP_DIR/Contents/MacOS/opsdeckctl"

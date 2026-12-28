@@ -14,9 +14,10 @@ struct MacFleetCardView: View {
     var body: some View {
         let p = vm.palette
         let online = node.isOnline
+        let checking = node.isChecking
         let roles = vm.rolePlan.roles(on: node.id)
-        let held = vm.rolePlan.heldOnlyOffline(on: node.id, in: vm.nodes)
-        let stroke = node.isLocal ? p.blue.opacity(0.9) : (online ? p.border : p.border.opacity(0.7))
+        let held = checking ? [] : vm.rolePlan.heldOnlyOffline(on: node.id, in: vm.nodes)
+        let stroke = node.isLocal ? p.blue.opacity(0.9) : ((online || checking) ? p.border : p.border.opacity(0.7))
 
         VStack(alignment: .leading, spacing: m.isTight ? 5 : m.s(8)) {
             header(p: p, online: online)
@@ -34,13 +35,20 @@ struct MacFleetCardView: View {
         .deckPanel(
             p,
             padding: m.isTight ? 9 : m.s(13),
-            fill: online ? p.card : p.cardDim,
+            fill: (online || checking) ? p.card : p.cardDim,
             stroke: stroke,
             lineWidth: node.isLocal ? 1.5 : 1
         )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            vm.openInspector(for: node.id)
+        }
     }
 
     private func rolesTitle(online: Bool, count: Int, held: Int) -> String {
+        if node.isChecking {
+            return count == 0 ? "FLEET ROLES · CHECKING…" : "FLEET ROLES · \(count) ASSIGNED · CHECKING…"
+        }
         if !online {
             if held > 0 { return "FLEET ROLES · HELD · REASSIGNABLE" }
             return count == 0 ? "FLEET ROLES · NONE HELD" : "FLEET ROLES · ALSO ON AN ONLINE MAC"
@@ -103,7 +111,7 @@ struct MacFleetCardView: View {
             color: online ? p.blue : p.textSecondary,
             size: m.f(9.5, floor: 8.5)
         )
-        let uptime = Text(online ? node.telemetry.uptimeFormatted : "last seen \(node.lastSeenLabel())")
+        let uptime = Text(online ? node.telemetry.uptimeFormatted : (node.isChecking ? "Checking…" : "last seen \(node.lastSeenLabel())"))
             .font(.system(size: size, weight: .medium, design: p.mono))
             .foregroundStyle(color)
             .lineLimit(1)
@@ -269,32 +277,61 @@ struct MacFleetCardView: View {
         let size = m.f(11.5, floor: 10)
         let buttonHeight = m.isTight ? 24 : m.s(29)
         return HStack(spacing: m.s(6)) {
-            if online {
-                DeckButton(title: m.isTight ? "Move…" : "Plan Role Move…", foreground: p.textPrimary, fill: p.surface, stroke: p.borderStrong, size: size, height: buttonHeight) {
+            DeckButton(
+                title: "Inspect",
+                foreground: online ? .white : p.textPrimary,
+                fill: online ? p.blue : p.surface,
+                stroke: online ? p.blue : p.borderStrong,
+                size: size,
+                height: buttonHeight,
+                fillsWidth: true
+            ) {
+                vm.openInspector(for: node.id)
+            }
+
+            if !online && hasHeldRoles {
+                DeckButton(
+                    title: "Move Held…",
+                    foreground: p.amber,
+                    fill: p.amber.opacity(0.14),
+                    stroke: p.amber.opacity(0.6),
+                    size: size,
+                    height: buttonHeight,
+                    fillsWidth: false
+                ) {
                     vm.planningMoveNode = node
                 }
-                DeckButton(title: m.isTight ? "Rename…" : "Rename Label…", foreground: p.textPrimary, fill: p.surface, stroke: p.borderStrong, size: size, height: buttonHeight) {
+            }
+
+            Menu {
+                Button(online ? "Plan Role Move…" : (hasHeldRoles ? "Plan Held-Role Move…" : "View Roles")) {
+                    if online || hasHeldRoles {
+                        vm.planningMoveNode = node
+                    } else {
+                        vm.activeTab = .roles
+                    }
+                }
+                Button("Rename Label…") {
                     vm.renamingNode = node
                 }
-            } else if !hasHeldRoles {
-                DeckButton(title: "View Roles", foreground: p.textPrimary, fill: p.surface, stroke: p.borderStrong, size: size, height: buttonHeight) {
-                    vm.activeTab = .roles
+                Divider()
+                Button("Remove from Fleet…", role: .destructive) {
+                    if !node.isLocal { vm.pendingRemoveNode = node }
                 }
-            } else {
-                DeckButton(title: "Plan Held-Role Move…", foreground: p.amber, fill: p.amber.opacity(0.14), stroke: p.amber.opacity(0.6), size: size, height: buttonHeight) {
-                    vm.planningMoveNode = node
-                }
+                .disabled(node.isLocal)
+            } label: {
+                Text("•••")
+                    .font(.system(size: size, weight: .bold))
+                    .foregroundStyle(p.textPrimary)
+                    .frame(width: m.isTight ? 30 : 34, height: buttonHeight)
+                    .background(p.surface)
+                    .overlay(RoundedRectangle(cornerRadius: p.isMac ? 6 : 5).stroke(p.borderStrong, lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: p.isMac ? 6 : 5))
             }
-            DeckButton(
-                title: m.isTight ? "Remove…" : "Remove from Fleet…",
-                foreground: node.isLocal ? p.textMuted : p.red,
-                fill: node.isLocal ? p.surface.opacity(0.5) : p.red.opacity(0.10),
-                stroke: node.isLocal ? p.border : p.red.opacity(0.45),
-                size: size, height: buttonHeight, fillsWidth: online
-            ) {
-                if !node.isLocal { vm.pendingRemoveNode = node }
-            }
-            .disabled(node.isLocal)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("More actions for \(node.effectiveName)")
         }
     }
 }

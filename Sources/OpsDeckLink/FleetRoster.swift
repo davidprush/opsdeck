@@ -12,6 +12,7 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
     public var hardwareSummary: String
     public var memoryTotalGB: Double
     public var hostAddress: String
+    public var alternateAddresses: [String]?
     public var port: UInt16
     public var linkType: LinkType
     public var tlsFingerprint: String
@@ -26,6 +27,7 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
         hardwareSummary: String = "",
         memoryTotalGB: Double,
         hostAddress: String,
+        alternateAddresses: [String]? = nil,
         port: UInt16,
         linkType: LinkType,
         tlsFingerprint: String,
@@ -39,6 +41,7 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
         self.hardwareSummary = hardwareSummary
         self.memoryTotalGB = memoryTotalGB
         self.hostAddress = hostAddress
+        self.alternateAddresses = alternateAddresses
         self.port = port
         self.linkType = linkType
         self.tlsFingerprint = tlsFingerprint
@@ -54,6 +57,7 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
         self.hardwareSummary = node.hardwareSummary
         self.memoryTotalGB = node.memoryTotalGB
         self.hostAddress = node.hostAddress
+        self.alternateAddresses = node.alternateAddresses.isEmpty ? nil : node.alternateAddresses
         self.port = node.port
         self.linkType = node.linkType
         self.tlsFingerprint = node.tlsFingerprint
@@ -70,6 +74,7 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
             hardwareSummary: hardwareSummary,
             memoryTotalGB: memoryTotalGB,
             hostAddress: hostAddress,
+            alternateAddresses: alternateAddresses ?? [],
             port: port,
             linkType: linkType,
             tlsFingerprint: tlsFingerprint,
@@ -227,10 +232,24 @@ public enum FleetRosterCoordinator {
                     }
                     existing.displayName = member.displayName
                 }
-                if !existing.isOnline, !InterfaceClassifier.isLoopbackAddress(member.hostAddress) {
-                    existing.hostAddress = member.hostAddress
+                // Never overwrite a locally known non-loopback address with a remote roster's address.
+                // Merge remote addresses into alternateAddresses so multi-endpoint fallback stays rich.
+                let remoteCandidates = ([member.hostAddress] + (member.alternateAddresses ?? []))
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && !InterfaceClassifier.isLoopbackAddress($0) }
+                if existing.hostAddress.isEmpty || InterfaceClassifier.isLoopbackAddress(existing.hostAddress),
+                   let firstUsable = remoteCandidates.first {
+                    existing.hostAddress = firstUsable
                     existing.port = member.port
                 }
+                var mergedAlts = existing.alternateAddresses
+                for candidate in remoteCandidates where candidate != existing.hostAddress && !mergedAlts.contains(candidate) {
+                    mergedAlts.append(candidate)
+                }
+                if mergedAlts.count > 6 {
+                    mergedAlts = Array(mergedAlts.prefix(6))
+                }
+                existing.alternateAddresses = mergedAlts
                 nodesByID[member.nodeID] = existing
             } else {
                 nodesByID[member.nodeID] = member.toOfflineFleetNode()

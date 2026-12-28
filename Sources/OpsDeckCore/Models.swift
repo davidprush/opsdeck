@@ -6,12 +6,14 @@ public enum OpsDeckConstants {
     public static let missThresholdForOffline: Int = 3
     public static let probeIntervalSeconds: TimeInterval = 3.0
     public static let bundleIdentifier: String = "com.opsdeck.app"
+    public static let appVersion: String = "2.0.3"
 }
 
 public enum LinkType: String, Codable, CaseIterable, Sendable {
     case thunderbolt
     case ethernet
     case wifi
+    case vpn
     case loopback
     case unknown
 
@@ -20,6 +22,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .thunderbolt: return "THUNDERBOLT"
         case .ethernet: return "ETHERNET"
         case .wifi: return "WI-FI"
+        case .vpn: return "VPN"
         case .loopback: return "LOCAL"
         case .unknown: return "LINK"
         }
@@ -30,6 +33,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .thunderbolt: return "VIA TB"
         case .ethernet: return "VIA ETH"
         case .wifi: return "VIA WI-FI"
+        case .vpn: return "VIA VPN"
         case .loopback: return "LOCAL"
         case .unknown: return "LINK"
         }
@@ -40,6 +44,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .thunderbolt: return "LAST TB"
         case .ethernet: return "LAST ETH"
         case .wifi: return "LAST WI-FI"
+        case .vpn: return "LAST VPN"
         case .loopback: return "LOCAL"
         case .unknown: return "LAST LINK"
         }
@@ -50,14 +55,16 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .thunderbolt: return 0
         case .ethernet: return 1
         case .wifi: return 2
-        case .loopback: return 3
-        case .unknown: return 4
+        case .vpn: return 3
+        case .loopback: return 4
+        case .unknown: return 5
         }
     }
 }
 
 public enum NodeReachability: String, Codable, Sendable {
     case online
+    case checking
     case unavailable
 }
 
@@ -173,6 +180,7 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
     public var hardwareSummary: String
     public var memoryTotalGB: Double
     public var hostAddress: String
+    public var alternateAddresses: [String]
     public var port: UInt16
     public var linkType: LinkType
     public var linkDetail: String
@@ -198,6 +206,7 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         hardwareSummary: String = "",
         memoryTotalGB: Double,
         hostAddress: String = "127.0.0.1",
+        alternateAddresses: [String] = [],
         port: UInt16 = OpsDeckConstants.defaultPort,
         linkType: LinkType = .ethernet,
         linkDetail: String = "",
@@ -220,6 +229,7 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         self.hardwareSummary = hardwareSummary
         self.memoryTotalGB = memoryTotalGB
         self.hostAddress = hostAddress
+        self.alternateAddresses = alternateAddresses
         self.port = port
         self.linkType = linkType
         self.linkDetail = linkDetail
@@ -261,6 +271,10 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
 
     public var isOnline: Bool {
         isLocal || reachability == .online
+    }
+
+    public var isChecking: Bool {
+        !isLocal && reachability == .checking
     }
 
     public var monogram: String {

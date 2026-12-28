@@ -18,9 +18,15 @@ opsdeckctl runs and controls OpsDeck without a window.
   opsdeckctl system remove MAC
   opsdeckctl undo                          Undo the last role change or removal
 
-  opsdeckctl agent install                 Start the node at login and restart it if it quits
+  opsdeckctl agent install                 Start the node at login (zero-admin LaunchAgent)
   opsdeckctl agent uninstall               Stop it and no longer start it at login
   opsdeckctl agent status
+
+  opsdeckctl daemon install [--user USER]  Start at boot before login (LaunchDaemon, requires sudo)
+  opsdeckctl daemon uninstall              Remove boot-time LaunchDaemon (requires sudo)
+  opsdeckctl daemon status                 Check LaunchDaemon status
+
+  opsdeckctl doctor [--json]               Check listener, firewall (socketfilterfw), codesign & interfaces
 
 MAC and ROLE are names, or the first 4 or more characters of an id. "this" is this Mac.
 Every role change, removal and undo asks [y/n]. Nothing changes on a remote Mac.
@@ -208,6 +214,75 @@ func runAgent(_ options: Options) throws {
     }
 }
 
+// MARK: - Boot-time LaunchDaemon
+
+func runDaemon(_ options: Options) throws {
+    let executable = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+    let subArgs = Array(options.arguments.dropFirst())
+    let sub = subArgs.first ?? ""
+    var user = ProcessInfo.processInfo.environment["SUDO_USER"] ?? NSUserName()
+    var homePath: String? = nil
+
+    var i = 1
+    while i < subArgs.count {
+        if subArgs[i] == "--user", i + 1 < subArgs.count {
+            user = subArgs[i + 1]
+            i += 2
+        } else if subArgs[i] == "--home", i + 1 < subArgs.count {
+            homePath = subArgs[i + 1]
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+
+    let resolvedHome: URL
+    if let homePath {
+        resolvedHome = URL(fileURLWithPath: homePath, isDirectory: true)
+    } else if let pw = getpwnam(user), let dir = pw.pointee.pw_dir {
+        resolvedHome = URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+    } else {
+        resolvedHome = FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    let daemon = LaunchDaemon(executable: executable, userName: user, homeDirectory: resolvedHome, options: options.forwarded)
+    switch sub {
+    case "install":
+        if let problem = daemon.locationProblem { throw NodeCommandError(problem) }
+        try daemon.install()
+        print("LaunchDaemon installed: \(daemon.plistURL.path)")
+        print("User: \(daemon.userName) (home: \(daemon.homeDirectory.path))")
+        print("Log: \(daemon.logURL.path)")
+        print("The headless node now starts at boot before login and restarts automatically.")
+    case "uninstall":
+        let existed = daemon.isInstalled || daemon.isLoaded
+        try daemon.uninstall()
+        print(existed ? "LaunchDaemon stopped and removed. Fleet and roles are kept." : "No LaunchDaemon is installed.")
+    case "status":
+        print("Plist: \(daemon.plistURL.path)")
+        print("Installed: \(daemon.isInstalled ? "yes" : "no")")
+        print("Running: \(daemon.isLoaded ? "yes" : "no")")
+    default:
+        throw NodeCommandError("Usage: opsdeckctl daemon install [--user USER] | uninstall | status")
+    }
+}
+
+// MARK: - Doctor
+
+func runDoctor(_ options: Options) throws {
+    let asJSON = options.arguments.contains("--json")
+    let report = NodeDoctor.run(port: options.port)
+    if asJSON {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(report)
+        print(String(decoding: data, as: UTF8.self))
+    } else {
+        print(report.formattedText)
+    }
+}
+
 // MARK: - Main
 
 setvbuf(stdout, nil, _IOLBF, 0)
@@ -217,12 +292,17 @@ do {
     case nil, "help", "--help", "-h":
         print(help)
     case "--version":
-        print("opsdeckctl \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development build")")
+        let bundleVer = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        print("opsdeckctl \(bundleVer ?? OpsDeckConstants.appVersion)")
     case "serve":
         guard options.arguments.count == 1 else { throw NodeCommandError("Usage: opsdeckctl serve [--port PORT]") }
         try HeadlessNode.run(options)
     case "agent":
         try runAgent(options)
+    case "daemon":
+        try runDaemon(options)
+    case "doctor":
+        try runDoctor(options)
     default:
         _ = try NodeCommand.parse(options.arguments) // reports a typing error without a node
         try runCommand(options)

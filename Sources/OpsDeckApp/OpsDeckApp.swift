@@ -17,7 +17,7 @@ final class OpsDeckAppDelegate: NSObject, NSApplicationDelegate {
 
         if let outPath = snapshotPath, let vm {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                let hosting = NSHostingView(rootView: OpsDeckRootView(vm: vm))
+                let hosting = NSHostingView(rootView: OpsDeckRootView(vm: vm, inlineSheetsForSnapshot: true))
                 hosting.frame = NSRect(origin: .zero, size: self.desiredSize)
                 let window = NSWindow(
                     contentRect: hosting.frame,
@@ -32,7 +32,22 @@ final class OpsDeckAppDelegate: NSObject, NSApplicationDelegate {
                 window.makeKeyAndOrderFront(nil)
                 hosting.layoutSubtreeIfNeeded()
                 let bounds = hosting.bounds
-                if let rep = hosting.bitmapImageRepForCachingDisplay(in: bounds) {
+                let scale = 2
+                let pxW = Int(bounds.width) * scale
+                let pxH = Int(bounds.height) * scale
+                if let rep = NSBitmapImageRep(
+                    bitmapDataPlanes: nil,
+                    pixelsWide: pxW,
+                    pixelsHigh: pxH,
+                    bitsPerSample: 8,
+                    samplesPerPixel: 4,
+                    hasAlpha: true,
+                    isPlanar: false,
+                    colorSpaceName: .deviceRGB,
+                    bytesPerRow: 0,
+                    bitsPerPixel: 0
+                ) {
+                    rep.size = bounds.size
                     hosting.cacheDisplay(in: bounds, to: rep)
                     if let png = rep.representation(using: .png, properties: [:]) {
                         try? png.write(to: URL(fileURLWithPath: outPath))
@@ -88,14 +103,11 @@ enum OpsDeckMain {
         } catch {
             reportAndExit(error.localizedDescription)
         }
-        // The node of another user has its own saved state but the same port.
-        if case .opsDeck(let name) = NodePort.occupant(of: LaunchOptions.port) {
-            reportAndExit("Another OpsDeck node (\(name)) already uses port \(LaunchOptions.port) on this Mac. Quit it first.")
-        }
+        // Port occupancy is checked asynchronously off @MainActor after launch so the window appears immediately.
     }
 
     @MainActor
-    private static func reportAndExit(_ message: String) -> Never {
+    static func reportAndExit(_ message: String) -> Never {
         FileHandle.standardError.write(Data("OpsDeck: \(message)\n".utf8))
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
@@ -169,6 +181,12 @@ struct OpsDeckApp: App {
             assistantLog = URL(fileURLWithPath: args[idx + 1])
         }
 
+        var portOccupiedHandler: (@MainActor (String) -> Void)? = nil
+        if !useFixture {
+            portOccupiedHandler = { @MainActor (name: String) -> Void in
+                OpsDeckMain.reportAndExit("Another OpsDeck node (\(name)) already uses port \(LaunchOptions.port) on this Mac. Quit it first.")
+            }
+        }
         let model = OpsDeckViewModel(
             useFixture: useFixture,
             initialTab: initialTab,
@@ -176,10 +194,36 @@ struct OpsDeckApp: App {
             stateDirectory: LaunchOptions.stateDirectory,
             preferredPort: LaunchOptions.port,
             assistant: AdvisoryCoordinator(isEnabled: snapPath == nil, logURL: assistantLog),
-            claim: OpsDeckMain.claim
+            claim: OpsDeckMain.claim,
+            onPortOccupied: portOccupiedHandler
         )
         if args.contains("--theme") {
             model.themeMode = initialTheme // an explicit launch option wins over the saved theme
+        }
+        if let idx = args.firstIndex(of: "--inspect"), idx + 1 < args.count {
+            let target = args[idx + 1]
+            if let num = Int(target), num >= 0, num < model.nodes.count {
+                model.openInspector(for: model.nodes[num].id)
+            } else if let match = model.nodes.first(where: { $0.effectiveName.localizedCaseInsensitiveContains(target) }) {
+                model.openInspector(for: match.id)
+            } else if let first = model.nodes.first {
+                model.openInspector(for: first.id)
+            }
+        }
+        if let idx = args.firstIndex(of: "--sheet"), idx + 1 < args.count {
+            switch args[idx + 1].lowercased() {
+            case "add-mac-timeout":
+                model.pairHostInput = "mini-headless.local"
+                model.pairPortInput = "47921"
+                model.pairCodeInput = "482910"
+                model.pairErrorMessage = "Peer connection timed out."
+                model.pairErrorIsTimeout = true
+                model.showAddMacSheet = true
+            case "headless-setup":
+                model.showHeadlessSetupSheet = true
+            default:
+                break
+            }
         }
         _vm = State(initialValue: model)
         appDelegate.desiredSize = NSSize(width: width, height: height)

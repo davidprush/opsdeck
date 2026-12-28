@@ -6,6 +6,7 @@ public enum NodeHealthLevel: String, Codable, Sendable {
     case healthy = "HEALTHY"
     case watch = "WATCH"
     case degraded = "DEGRADED"
+    case checking = "CHECKING"
     case unavailable = "UNAVAILABLE"
 }
 
@@ -66,6 +67,14 @@ public struct NodeHealthSummary: Equatable, Identifiable, Sendable {
 
 public enum HealthEvaluator {
     public static func evaluateNode(_ node: FleetNode, rolePlan: RolePlanSnapshot) -> NodeHealthSummary {
+        if node.isChecking {
+            return NodeHealthSummary(
+                nodeID: node.id,
+                nodeName: node.effectiveName,
+                level: .checking,
+                statusDetail: "Checking…"
+            )
+        }
         if !node.isOnline {
             return NodeHealthSummary(
                 nodeID: node.id,
@@ -106,6 +115,9 @@ public enum HealthEvaluator {
     ) -> [FleetAlert] {
         var alerts: [FleetAlert] = []
         for node in nodes {
+            if node.isChecking {
+                continue
+            }
             if !node.isOnline {
                 let held = rolePlan.heldOnlyOffline(on: node.id, in: nodes)
                 let id = "offline:\(node.id)"

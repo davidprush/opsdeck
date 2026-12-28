@@ -146,6 +146,7 @@ extension OpsDeckPalette {
         case .healthy: return green
         case .watch: return amber
         case .degraded: return red
+        case .checking: return textSecondary
         case .unavailable: return textSecondary
         }
     }

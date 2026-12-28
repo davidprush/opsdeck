@@ -18,7 +18,7 @@ Install OpsDeck.dmg on any 2+ Apple Silicon Macs with zero system password promp
 - **Packaging**: Standard drag-to-Applications `dist/OpsDeck.dmg`, pure userland, zero admin prompts, zero sudo, zero LaunchDaemons, zero powermetrics.
 
 ## Environment & Hard Rules
-- Build host: the build host (Apple Silicon, macOS 27.2.1, Swift 6.4.2, Xcode 27.2).
+- Build host: Apple Silicon macOS build host (Apple Silicon, macOS 27.2.1, Swift 6.4.2, Xcode 27.2).
 - Swap cap: keep swap under 2048 MB; build with `-j 2`; record swap before, peak, and after.
 - No GitHub remote, no push until verified live.
 - Do not modify `hivedeck`, `modular-baselines`, or any `ops-*` repo.

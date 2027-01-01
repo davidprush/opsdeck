@@ -17,6 +17,16 @@ struct NodeReport {
     }
 
     func pairing() -> String {
+        pairing(reachableNames: LocalNames.reachable())
+    }
+
+    /// Suspends while the shared background lookup finds the MagicDNS name, leaving the main actor free.
+    func pairingAsync() async -> String {
+        let magic = await LocalTailscaleAdvertisement.magicDNSName()
+        return pairing(reachableNames: LocalNames.reachable(resolvedMagicDNS: magic))
+    }
+
+    func pairing(reachableNames: [String]) -> String {
         var lines = ["OPSDECK PAIRING · \(localName)"]
         lines += table([
             ["Code", node.pairingCode],
@@ -25,7 +35,7 @@ struct NodeReport {
             ["", node.localIdentity.tlsFingerprint],
             ["Node", nodeLine]
         ])
-        for (index, name) in LocalNames.reachable().enumerated() {
+        for (index, name) in reachableNames.enumerated() {
             lines += table([[index == 0 ? "Reachable at" : "", name]])
         }
         lines.append("In OpsDeck on the other Mac, add a Mac with one of these names, the port and the code.")

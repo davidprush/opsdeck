@@ -21,6 +21,9 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
     public var memoryTotalGB: Double
     public var hostAddress: String
     public var alternateAddresses: [String]?
+    public var addressOrderLocked: Bool?
+    public var nameAliases: [String]?
+    public var reportedName: String?
     public var port: UInt16
     public var linkType: LinkType
     public var linkDetail: String
@@ -44,6 +47,9 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         memoryTotalGB: Double,
         hostAddress: String,
         alternateAddresses: [String]? = nil,
+        addressOrderLocked: Bool? = nil,
+        nameAliases: [String]? = nil,
+        reportedName: String? = nil,
         port: UInt16,
         linkType: LinkType,
         linkDetail: String = "",
@@ -63,6 +69,9 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.memoryTotalGB = memoryTotalGB
         self.hostAddress = hostAddress
         self.alternateAddresses = alternateAddresses
+        self.addressOrderLocked = addressOrderLocked
+        self.nameAliases = nameAliases
+        self.reportedName = reportedName
         self.port = port
         self.linkType = linkType
         self.linkDetail = linkDetail
@@ -84,6 +93,9 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
         self.memoryTotalGB = node.memoryTotalGB
         self.hostAddress = node.hostAddress
         self.alternateAddresses = node.alternateAddresses.isEmpty ? nil : node.alternateAddresses
+        self.addressOrderLocked = node.addressOrderLocked
+        self.nameAliases = node.nameAliases
+        self.reportedName = node.reportedName
         self.port = node.port
         self.linkType = node.linkType
         self.linkDetail = node.linkDetail
@@ -114,8 +126,11 @@ public struct PersistedPeerRecord: Codable, Equatable, Identifiable, Sendable {
             memoryTotalGB: memoryTotalGB,
             hostAddress: hostAddress,
             alternateAddresses: alternateAddresses ?? [],
+            addressOrderLocked: addressOrderLocked,
+            nameAliases: nameAliases,
+            reportedName: reportedName,
             port: port,
-            linkType: linkType,
+            linkType: linkDetail == "via Tailscale" ? .tailscale : linkType,
             linkDetail: linkDetail,
             linkRTTMs: 0,
             tlsFingerprint: tlsFingerprint,

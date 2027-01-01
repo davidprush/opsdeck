@@ -17,7 +17,9 @@ private final class ByteTap: @unchecked Sendable {
     init(listenPort: UInt16, targetPort: UInt16) throws {
         self.targetPort = targetPort
         self.port = listenPort
-        listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: listenPort)!)
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: listenPort)!)
+        listener = try NWListener(using: params)
         listener.newConnectionHandler = { [weak self] inbound in self?.handle(inbound) }
         listener.start(queue: .global())
     }

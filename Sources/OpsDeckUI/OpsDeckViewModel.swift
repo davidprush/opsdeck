@@ -61,6 +61,16 @@ public final class OpsDeckViewModel {
     public var pendingRemoveNode: FleetNode? = nil
     public var pendingResetConfirmation: Bool = false
     public var renamingNode: FleetNode? = nil
+    public var editingAddressesNode: FleetNode? = nil
+
+    public func setOrderedAddresses(_ addresses: [String], for peerID: String) {
+        node.setOrderedAddresses(addresses, for: peerID)
+    }
+
+    public func orderedAddresses(for peerID: String) -> [String] {
+        node.orderedAddresses(for: peerID)
+    }
+
     public var planningMoveNode: FleetNode? = nil
 
     // Add Mac form state (kept on error per usability contract)

@@ -50,7 +50,7 @@ struct AddMacSheet: View {
                     Text("HOST OR IP")
                         .font(.system(size: 9, weight: .bold, design: p.mono))
                         .foregroundStyle(p.textMuted)
-                    TextField("macbook-pro.local or IP", text: $vm.pairHostInput)
+                    TextField("example-mac.local, IP, or ordered list", text: $vm.pairHostInput)
                         .textFieldStyle(.roundedBorder)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -150,7 +150,7 @@ struct AddMacSheet: View {
 struct HeadlessSetupSheet: View {
     @Bindable var vm: OpsDeckViewModel
     @State private var useLaunchDaemon: Bool = true
-    @State private var remoteHost: String = "mini-headless.local"
+    @State private var remoteHost: String = "example-mac.local"
     @State private var remoteUser: String = "admin"
     @State private var doctorReport: DoctorReport? = nil
     @State private var copiedNotice: String? = nil
@@ -184,7 +184,7 @@ struct HeadlessSetupSheet: View {
                     Text("HEADLESS MAC HOSTNAME")
                         .font(.system(size: 9, weight: .bold, design: p.mono))
                         .foregroundStyle(p.textMuted)
-                    TextField("mini-headless.local", text: $remoteHost)
+                    TextField("example-mac.local", text: $remoteHost)
                         .textFieldStyle(.roundedBorder)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -298,7 +298,7 @@ struct HeadlessSetupSheet: View {
     }
 
     private var generatedCommand: String {
-        let host = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "mini-headless.local" : remoteHost
+        let host = remoteHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "example-mac.local" : remoteHost
         let user = remoteUser.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "admin" : remoteUser
         let ctl = "/Applications/OpsDeck.app/Contents/MacOS/opsdeckctl"
         let startCmd = useLaunchDaemon
@@ -565,5 +565,55 @@ struct ResetFleetConfirmSheet: View {
         .padding(18)
         .frame(width: 420)
         .background(p.card)
+    }
+}
+
+
+struct EditAddressesSheet: View {
+    @Bindable var vm: OpsDeckViewModel
+    let node: FleetNode
+    @State private var addressText: String = ""
+
+    var body: some View {
+        let p = vm.palette
+        VStack(alignment: .leading, spacing: 12) {
+            Text("EDIT ADDRESSES · \(node.effectiveName.uppercased())")
+                .font(.system(size: 10.5, weight: .bold, design: p.mono))
+                .foregroundStyle(p.blue)
+
+            Text("One address per line, in the order to try. Examples: 169.254.10.20, 192.0.2.10, example-mac.local, mac-a.example.ts.net.")
+                .font(.system(size: 11))
+                .foregroundStyle(p.textSecondary)
+
+            TextEditor(text: $addressText)
+                .font(.system(size: 12, design: p.mono))
+                .frame(minHeight: 110)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(p.border, lineWidth: 1))
+
+            HStack {
+                Button("Cancel") { vm.editingAddressesNode = nil }
+                Spacer()
+                Button {
+                    let ordered = PeerAddressing.parseOrderedList(addressText.replacingOccurrences(of: "\n", with: ","))
+                    vm.setOrderedAddresses(ordered, for: node.id)
+                    vm.editingAddressesNode = nil
+                } label: {
+                    Text("Save Order")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(p.blue)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .onAppear {
+            addressText = vm.orderedAddresses(for: node.id).joined(separator: "\n")
+        }
+        .padding(18)
+        .frame(width: 420)
+        .background(ZStack { p.bg.opacity(0.96); p.card })
     }
 }

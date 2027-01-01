@@ -6,7 +6,7 @@ public enum OpsDeckConstants {
     public static let missThresholdForOffline: Int = 3
     public static let probeIntervalSeconds: TimeInterval = 3.0
     public static let bundleIdentifier: String = "com.opsdeck.app"
-    public static let appVersion: String = "2.0.3"
+    public static let appVersion: String = "2.0.6"
 }
 
 public enum LinkType: String, Codable, CaseIterable, Sendable {
@@ -14,6 +14,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
     case ethernet
     case wifi
     case vpn
+    case tailscale
     case loopback
     case unknown
 
@@ -23,6 +24,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .ethernet: return "ETHERNET"
         case .wifi: return "WI-FI"
         case .vpn: return "VPN"
+        case .tailscale: return "TAILSCALE"
         case .loopback: return "LOCAL"
         case .unknown: return "LINK"
         }
@@ -34,6 +36,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .ethernet: return "VIA ETH"
         case .wifi: return "VIA WI-FI"
         case .vpn: return "VIA VPN"
+        case .tailscale: return "VIA TAILSCALE"
         case .loopback: return "LOCAL"
         case .unknown: return "LINK"
         }
@@ -45,8 +48,9 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .ethernet: return "LAST ETH"
         case .wifi: return "LAST WI-FI"
         case .vpn: return "LAST VPN"
+        case .tailscale: return "LAST TAILSCALE"
         case .loopback: return "LOCAL"
-        case .unknown: return "LAST LINK"
+        case .unknown: return "LAST SEEN"
         }
     }
 
@@ -56,6 +60,7 @@ public enum LinkType: String, Codable, CaseIterable, Sendable {
         case .ethernet: return 1
         case .wifi: return 2
         case .vpn: return 3
+        case .tailscale: return 3
         case .loopback: return 4
         case .unknown: return 5
         }
@@ -171,6 +176,43 @@ public struct NodeTelemetrySnapshot: Codable, Equatable, Sendable {
     }
 }
 
+extension FleetNode {
+    /// Text of the link pill while this Mac is offline. Records saved before Tailscale had its own
+    /// type can still say Wi-Fi, so the recorded link detail and the last working address also count.
+    public var offlineLinkLabel: String {
+        if linkType == .loopback || linkType == .tailscale { return linkType.lastViaLabel }
+
+        func isTailscale(_ address: String) -> Bool {
+            let bare = address.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? address
+            return PeerAddressing.isTailscaleAddress(bare)
+        }
+
+        if linkDetail == "via Tailscale" || linkDetail == "via TAILSCALE" || linkDetail.hasPrefix("via TAILSCALE to ") {
+            return LinkType.tailscale.lastViaLabel
+        }
+        if !isLocal {
+            // Without a user-set order, the host address is the endpoint that last worked.
+            if addressOrderLocked != true && isTailscale(hostAddress) {
+                return LinkType.tailscale.lastViaLabel
+            }
+            let addresses = ([hostAddress] + alternateAddresses)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if !addresses.isEmpty && addresses.allSatisfy(isTailscale) {
+                return LinkType.tailscale.lastViaLabel
+            }
+        }
+        if linkType != .unknown { return linkType.lastViaLabel }
+        // No stored type: recover it from the recorded detail, if that detail names one.
+        for candidate in LinkType.allCases where candidate != .unknown && candidate != .loopback {
+            if linkDetail == "via \(candidate.badgeLabel)" || linkDetail.hasPrefix("via \(candidate.badgeLabel) to ") {
+                return candidate.lastViaLabel
+            }
+        }
+        return LinkType.unknown.lastViaLabel
+    }
+}
+
 public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var displayName: String
@@ -181,6 +223,12 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
     public var memoryTotalGB: Double
     public var hostAddress: String
     public var alternateAddresses: [String]
+    /// True when the user set the address order. Sticky success must not rewrite that order.
+    public var addressOrderLocked: Bool?
+    /// Earlier display names, kept only as discovery aliases after a rename.
+    public var nameAliases: [String]?
+    /// Latest name this peer reported for itself. Used to refresh a stale saved display name.
+    public var reportedName: String?
     public var port: UInt16
     public var linkType: LinkType
     public var linkDetail: String
@@ -207,6 +255,9 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         memoryTotalGB: Double,
         hostAddress: String = "127.0.0.1",
         alternateAddresses: [String] = [],
+        addressOrderLocked: Bool? = nil,
+        nameAliases: [String]? = nil,
+        reportedName: String? = nil,
         port: UInt16 = OpsDeckConstants.defaultPort,
         linkType: LinkType = .ethernet,
         linkDetail: String = "",
@@ -230,6 +281,9 @@ public struct FleetNode: Codable, Equatable, Identifiable, Sendable {
         self.memoryTotalGB = memoryTotalGB
         self.hostAddress = hostAddress
         self.alternateAddresses = alternateAddresses
+        self.addressOrderLocked = addressOrderLocked
+        self.nameAliases = nameAliases
+        self.reportedName = reportedName
         self.port = port
         self.linkType = linkType
         self.linkDetail = linkDetail

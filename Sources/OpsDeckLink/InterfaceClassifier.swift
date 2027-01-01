@@ -75,7 +75,14 @@ public enum InterfaceClassifier {
         if lower.hasPrefix("lo") {
             return .loopback
         }
-        if lower.hasPrefix("utun") || lower.hasPrefix("ipsec") || lower.hasPrefix("ppp") || lower.hasPrefix("wg") {
+        if lower.hasPrefix("utun") {
+            // Tailscale also uses utun. Its 100.64.0.0/10 address distinguishes it from a generic VPN.
+            if interfaceHasTailscaleAddress(interfaceName) {
+                return .unknown
+            }
+            return .vpn
+        }
+        if lower.hasPrefix("ipsec") || lower.hasPrefix("ppp") || lower.hasPrefix("wg") {
             return .vpn
         }
 
@@ -135,7 +142,9 @@ public enum InterfaceClassifier {
             case .wiredEthernet: return .ethernet
             case .loopback: return .loopback
             case .other:
-                if iface.name.lowercased().hasPrefix("utun") { return .vpn }
+                if iface.name.lowercased().hasPrefix("utun") {
+                    return interfaceHasTailscaleAddress(iface.name) ? .unknown : .vpn
+                }
             default:
                 break
             }
@@ -153,6 +162,7 @@ public enum InterfaceClassifier {
         case .ethernet: return 1.0
         case .wifi: return 1.2
         case .vpn: return 0.5
+        case .tailscale: return 0.5
         case .loopback: return 40.0
         case .unknown: return 0.5
         }
@@ -207,5 +217,111 @@ public enum InterfaceClassifier {
         var unique: [LinkType] = []
         for k in kinds where !unique.contains(k) { unique.append(k) }
         return unique
+    }
+}
+
+extension InterfaceClassifier {
+    /// True when the named interface has an IPv4 address in the Tailscale range 100.64.0.0/10.
+    public static func interfaceHasTailscaleAddress(_ interfaceName: String) -> Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return false }
+        defer { freeifaddrs(list) }
+        for entry in sequence(first: list, next: { $0?.pointee.ifa_next }) {
+            guard let entry, let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: entry.pointee.ifa_name)
+            guard name == interfaceName else { continue }
+            var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let bytes = text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            if PeerAddressing.isTailscaleAddress(String(decoding: bytes, as: UTF8.self)) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+extension InterfaceClassifier {
+    /// True when this Mac has a Tailscale IPv4 address (100.64.0.0/10) on any interface.
+    public static func localHasTailscaleAddress() -> Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return false }
+        defer { freeifaddrs(list) }
+        for entry in sequence(first: list, next: { $0?.pointee.ifa_next }) {
+            guard let entry, let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let flags = Int32(entry.pointee.ifa_flags)
+            guard flags & IFF_UP != 0 else { continue }
+            var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let bytes = text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+            if PeerAddressing.isTailscaleAddress(String(decoding: bytes, as: UTF8.self)) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+public struct LocalLANSubnet: Equatable, Sendable {
+    public let address: UInt32
+    public let mask: UInt32
+
+    public init(address: UInt32, mask: UInt32) {
+        self.address = address
+        self.mask = mask
+    }
+
+    public init?(_ address: String, mask: String) {
+        guard let a = Self.ipv4(address), let m = Self.ipv4(mask) else { return nil }
+        self.init(address: a, mask: m)
+    }
+
+    public func contains(_ host: String) -> Bool {
+        guard let value = Self.ipv4(host) else { return false }
+        return (value & mask) == (address & mask)
+    }
+
+    private static func ipv4(_ host: String) -> UInt32? {
+        let parts = host.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var value: UInt32 = 0
+        for part in parts {
+            guard !part.isEmpty, part.allSatisfy({ $0 >= "0" && $0 <= "9" }), let octet = UInt8(part) else { return nil }
+            value = (value << 8) | UInt32(octet)
+        }
+        return value
+    }
+}
+
+extension InterfaceClassifier {
+    /// Current IPv4 LAN subnets of this Mac. Loopback, VPN and Tailscale interfaces are not LAN subnets.
+    public static func currentLANSubnets() -> [LocalLANSubnet] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return [] }
+        defer { freeifaddrs(list) }
+        var subnets: [LocalLANSubnet] = []
+        for entry in sequence(first: list, next: { $0?.pointee.ifa_next }) {
+            guard let entry, let address = entry.pointee.ifa_addr, let netmask = entry.pointee.ifa_netmask,
+                  address.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let flags = Int32(entry.pointee.ifa_flags)
+            guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0 else { continue }
+            let name = String(cString: entry.pointee.ifa_name)
+            if name.hasPrefix("utun") { continue }
+            let a = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            let m = netmask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            let text = "\(a >> 24).\((a >> 16) & 255).\((a >> 8) & 255).\(a & 255)"
+            if m == 0 || PeerAddressing.isTailscaleAddress(text) || text.hasPrefix("169.254.") { continue }
+            let subnet = LocalLANSubnet(address: a, mask: m)
+            if !subnets.contains(subnet) { subnets.append(subnet) }
+        }
+        return subnets
+    }
+
+    static func prefersTailscaleAlternates(for node: FleetNode, subnets: [LocalLANSubnet]) -> Bool {
+        if node.linkType == .tailscale || PeerAddressing.isTailscaleAddress(node.hostAddress) { return true }
+        let known = [node.hostAddress] + node.alternateAddresses
+        return !known.contains { host in
+            !PeerAddressing.isTailscaleAddress(host) && subnets.contains { $0.contains(host) }
+        }
     }
 }

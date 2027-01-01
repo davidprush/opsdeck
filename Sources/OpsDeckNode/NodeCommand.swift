@@ -143,6 +143,31 @@ public struct NodeCommandRunner {
         self.report = NodeReport(node: node, kind: kind)
     }
 
+    /// For the one-shot CLI when no node is running. A pairing request serves the run loop until
+    /// the background lookup finishes; the Tailscale CLI still runs off the main actor.
+    public func runForOneShotCLI(_ request: NodeRequest) -> NodeReply {
+        guard (try? NodeCommand.parse(request.arguments)) == .pair else { return run(request) }
+        var finished: NodeReply?
+        Task { @MainActor in
+            finished = await runAsync(request)
+        }
+        let timer = Timer(timeInterval: 0.02, repeats: true) { _ in }
+        RunLoop.main.add(timer, forMode: .default)
+        defer { timer.invalidate() }
+        while finished == nil {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        }
+        return finished!
+    }
+
+    public func runAsync(_ request: NodeRequest) async -> NodeReply {
+        if (try? NodeCommand.parse(request.arguments)) == .pair {
+            let text = await report.pairingAsync()
+            return NodeReply(ok: true, text: text.withoutControlCharacters)
+        }
+        return run(request)
+    }
+
     public func run(_ request: NodeRequest) -> NodeReply {
         var reply: NodeReply
         do {

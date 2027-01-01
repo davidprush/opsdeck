@@ -7,13 +7,13 @@
 ![Swift](https://img.shields.io/badge/Swift-6.2%20%7C%20SwiftUI%20%7C%20MLX-F05138)
 ![License](https://img.shields.io/github/license/davidprush/opsdeck)
 
-![OpsDeck 2.0.3 Fleet view in Dark mode](docs/screenshots/hero-dark.png)
+![OpsDeck 2.0.6 Fleet view in Dark mode](docs/screenshots/2.0.6-fleet-dark.png)
 
 ## At a Glance
 
 | Field | Value |
 | --- | --- |
-| Current Release | `v2.0.3` (build `203`) |
+| Current Release | `v2.0.6` (build `208`) |
 | Platform | macOS 15+ (Apple Silicon / `arm64` only) |
 | Stack | Swift 6.2, SwiftUI, AppKit, `mlx-swift`, `mlx-swift-lm`, Network.framework, CryptoKit (userland, no Python or sudo) |
 | CLI Helper | `opsdeckctl` (bundled in `OpsDeck.app/Contents/MacOS/opsdeckctl`, headless node & fleet CLI) |
@@ -22,12 +22,13 @@
 
 ## Why OpsDeck
 
-OpsDeck gives Apple Silicon multi-Mac setups a calm, native control surface to watch CPU, RAM, swap, GPU, storage, and thermal health, plan fleet roles, and pair Macs over Thunderbolt, Ethernet, or Wi-Fi without daemons, root privileges, or external scripts. It is completely **system-agnostic**: a fresh install ships with no built-in fleet, no predefined hostnames, and no hardcoded IP addresses, and every role move is plan-only with explicit confirmation and undo.
+OpsDeck gives Apple Silicon multi-Mac setups a calm, native control surface to watch CPU, RAM, swap, GPU, storage, and thermal health, plan fleet roles, and pair Macs over Thunderbolt, Ethernet, Wi-Fi, or Tailscale without daemons, root privileges, or external scripts. It is completely **system-agnostic**: a fresh install ships with no built-in fleet, no predefined hostnames, and no hardcoded IP addresses, and every role move is plan-only with explicit confirmation and undo.
 
 ## Features
 
 - **Real-Time Fleet & Deep Mac Inspector:** Live userland sampling of CPU per-core load, unified memory & swap pressure, GPU renderer/tiler utilization, disk I/O, network throughput, and local process inspection.
-- **6-Digit Signed-Key Pairing:** Pair Macs over Bonjour discovery or manual host/IP entry using a 6-digit code verified against each Mac's cryptographic identity key, with automatic Thunderbolt, Ethernet, and Wi-Fi link labeling.
+- **6-Digit Signed-Key Pairing & Masked Codes:** Pair Macs over Bonjour discovery, manual host/IP entry, or Tailscale using a 6-digit code verified against each Mac's cryptographic identity key. Settings masks this Mac's pairing code until explicitly revealed, and clears a copied code automatically.
+- **Automatic Rename Refresh & Mixed-Network Fallback:** Peers refresh display names from what each Mac reports while keeping identity pinned to node ID and Ed25519 key. Ordered address fallback supports Thunderbolt, Ethernet, Wi-Fi, and Tailscale alternates, with clear unreachable reasons naming every `host:port` tried.
 - **Plan-Only Fleet Roles:** Define, move, share, merge, pin, rename, and undo fleet roles across your Macs with explicit `[y/n]` confirmation and zero unapproved remote mutations.
 - **On-Device MLX Advisory Assistant:** Built-in advisory health summaries and role-placement hints powered by native `mlx-swift` / `mlx-swift-lm` with deterministic rule fallback when no model is loaded.
 - **Headless Fleet Node (`opsdeckctl`):** Run the exact same userland fleet sampler and pairing peer without a GUI window on headless or closet Macs (see [docs/HEADLESS.md](docs/HEADLESS.md)).
@@ -37,25 +38,21 @@ OpsDeck gives Apple Silicon multi-Mac setups a calm, native control surface to w
 
 | Fleet Overview (Light) | Mac Inspector — CPU, GPU, Memory & Processes (Dark) |
 | --- | --- |
-| ![OpsDeck Fleet view in Light mode](docs/screenshots/fleet-light.png) | ![OpsDeck Mac Inspector in Dark mode](docs/screenshots/inspector-dark.png) |
+| ![OpsDeck 2.0.6 Fleet view in Light mode](docs/screenshots/2.0.6-fleet-light.png) | ![OpsDeck 2.0.6 Mac Inspector in Dark mode](docs/screenshots/2.0.6-inspector-dark.png) |
 
-| Mac Inspector (Light) | Headless Node Setup (Dark) |
+| Mac Inspector (Light) | Fleet Roles Board (Dark) |
 | --- | --- |
-| ![OpsDeck Mac Inspector in Light mode](docs/screenshots/inspector-light.png) | ![OpsDeck Headless Node setup in Dark mode](docs/screenshots/headless-setup-dark.png) |
-
-| Add Mac 6-Digit Pairing Flow (Light) |
-| --- |
-| ![OpsDeck Add Mac pairing sheet in Light mode](docs/screenshots/add-mac-timeout-light.png) |
+| ![OpsDeck 2.0.6 Mac Inspector in Light mode](docs/screenshots/2.0.6-inspector-light.png) | ![OpsDeck 2.0.6 Roles tab in Dark mode](docs/screenshots/2.0.6-roles-dark.png) |
 
 ## Requirements & Installation
 
 ### Download the DMG (Recommended)
 
-1. Download `OpsDeck-2.0.3.dmg` and `SHA256SUMS` from [Releases](https://github.com/davidprush/opsdeck/releases/latest).
+1. Download `OpsDeck-2.0.6.dmg` and `SHA256SUMS` from [Releases](https://github.com/davidprush/opsdeck/releases/latest).
 2. Verify the checksum and drag `OpsDeck.app` into `/Applications`:
    ```zsh
    shasum -a 256 -c SHA256SUMS
-   open OpsDeck-2.0.3.dmg
+   open OpsDeck-2.0.6.dmg
    ```
 3. Launch **OpsDeck** from `/Applications`. On first launch, use Right-Click → **Open** if macOS prompts for an ad-hoc signed app.
 
@@ -70,34 +67,39 @@ swift test
 ## Quick Start & Usage
 
 1. Launch **OpsDeck** on your primary Mac — your local Mac appears immediately with live CPU, RAM, swap, GPU, and storage telemetry.
-2. Click **+ Add Mac (6-Digit Code)** on one Mac and enter the displayed code on the second Mac to establish a signed-key peer link over Thunderbolt, Ethernet, or Wi-Fi.
+2. Click **+ Add Mac (6-Digit Code)** on one Mac and reveal or enter the displayed code on the second Mac to establish a signed-key peer link over Thunderbolt, Ethernet, Wi-Fi, or Tailscale.
 3. For a headless Mac, run the bundled CLI helper:
    ```zsh
    /Applications/OpsDeck.app/Contents/MacOS/opsdeckctl --version
    /Applications/OpsDeck.app/Contents/MacOS/opsdeckctl serve
    ```
-   Expected output: `opsdeckctl 2.0.3` followed by local node identity and Bonjour listener readiness.
+   Expected output: `opsdeckctl 2.0.6` followed by local node identity and Bonjour listener readiness.
 
 ## Architecture & Repository Layout
 
-OpsDeck separates headless telemetry, pairing, role planning, MLX inference, and SwiftUI views into clean SwiftPM targets:
+OpsDeck separates telemetry, pairing, role planning, health evaluation, MLX advisory, node control, and SwiftUI views into clean SwiftPM targets:
 
 ```text
 opsdeck/
 ├── Package.swift              # Swift 6.2 manifest (macOS 15+, arm64, mlx-swift)
 ├── Sources/
-│   ├── OpsDeckCore/           # Models, userland health sampler, role planner & persistence
-│   ├── OpsDeckNetwork/        # Bonjour discovery, 6-digit signed-key pairing & peer sync
-│   ├── OpsDeckMLX/            # On-device MLX advisory assistant & deterministic rule engine
+│   ├── OpsDeckCore/           # Models, crypto identity, persistence & addressing
+│   ├── OpsDeckTelemetry/      # Userland CPU, RAM, swap, GPU, disk, network & process sampler
+│   ├── OpsDeckRoles/          # Plan-only role definitions, assignments & undo history
+│   ├── OpsDeckLink/           # Implicit TLS, Bonjour, signed pairing, fallback & roster sync
+│   ├── OpsDeckHealth/         # Fleet health evaluation & alert engine
+│   ├── OpsDeckAssistant/      # On-device MLX advisory assistant & deterministic rules
+│   ├── OpsDeckNode/           # Shared headless/windowed node controller, control socket & doctor
 │   ├── OpsDeckUI/             # SwiftUI 6-tab workspace (Fleet, Roles, Health, Alerts, Assistant, Settings)
 │   ├── OpsDeckApp/            # Thin macOS app entry point
 │   └── opsdeckctl/            # Headless fleet node & CLI helper
-├── Tests/                     # Unit, pairing, timing & sampler verification tests
+├── Tests/                     # Unit, pairing, fallback, masking, rename & render tests
 ├── Resources/                 # App icon and bundle resources
-├── scripts/build_dmg.sh       # Release arm64 build + mlx.metallib bundling + DMG packager
+├── scripts/build_dmg.sh       # Release arm64 build + path prefix mapping + strip + DMG packager
 ├── docs/
 │   ├── HEADLESS.md            # Headless node setup guide
 │   └── screenshots/           # Curated Retina Light/Dark release screenshots
+├── CHANGELOG.md               # Release history
 ├── CONTRIBUTING.md            # Development, testing & privacy rules
 ├── GROK_CONTEXT.md            # Structured technical orientation for AI coding agents
 ├── LICENSE                    # MIT License
@@ -114,6 +116,10 @@ opsdeck/
 ## Contributing
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for coding standards, test requirements, and public-privacy rules.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes covering `2.0.0` through `2.0.6`.
 
 ## Roadmap & Acknowledgments
 

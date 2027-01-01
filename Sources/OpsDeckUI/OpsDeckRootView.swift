@@ -114,6 +114,9 @@ public struct OpsDeckRootView: View {
         .sheet(item: $vm.renamingNode) { node in
             RenameLabelSheet(vm: vm, node: node)
         }
+        .sheet(item: $vm.editingAddressesNode) { node in
+            EditAddressesSheet(vm: vm, node: node)
+        }
         .sheet(item: $vm.pendingRemoveNode) { node in
             RemoveMacConfirmSheet(vm: vm, node: node)
         }
@@ -273,6 +276,9 @@ public struct OpsDeckRootView: View {
                     linkBadge("THUNDERBOLT", color: p.blue, active: vm.activeLinkTypes.contains(.thunderbolt))
                     linkBadge("ETHERNET", color: p.amber, active: vm.activeLinkTypes.contains(.ethernet))
                     linkBadge("WI-FI", color: p.purple, active: vm.activeLinkTypes.contains(.wifi))
+                    if vm.activeLinkTypes.contains(.tailscale) || vm.nodes.contains(where: { !$0.isLocal && $0.linkType == .tailscale }) {
+                        linkBadge("TAILSCALE", color: p.blue, active: true)
+                    }
                 }
             }
 

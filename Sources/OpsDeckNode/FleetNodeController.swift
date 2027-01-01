@@ -118,7 +118,23 @@ public final class FleetNodeController {
             .filter { $0.id != localNodeID && !unenrolledIDs.contains($0.id) }
             .map { $0.toCheckingFleetNode() }
         rolePlan = RolePlanSnapshot(roles: state.roles.map(FleetRole.fromPersisted), assignments: state.roleAssignments)
+        applyPrivateAddressBook()
+        migrateReportedNamesAtLaunch()
         recomputeDerivedState()
+    }
+
+    /// Applies optional user address lists from fleet-addresses.json beside the saved fleet state.
+    /// That file is local and untracked. Keys are node IDs.
+    private func applyPrivateAddressBook() {
+        guard let book = PrivateFleetAddressBook.load(from: store.directoryURL) else { return }
+        for (peerID, addresses) in book.peers {
+            let ordered = PeerAddressing.orderedUnique(addresses)
+            guard let first = ordered.first,
+                  let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }) else { continue }
+            nodes[idx].hostAddress = first
+            nodes[idx].alternateAddresses = Array(ordered.dropFirst())
+            nodes[idx].addressOrderLocked = true
+        }
     }
 
     // MARK: - Running
@@ -181,7 +197,10 @@ public final class FleetNodeController {
             await self?.handleRelinkRequest(env) ?? false
         }
         service.onDiscoveredPeersChanged = { [weak self] peers in
-            Task { @MainActor [weak self] in self?.discoveredPeers = peers }
+            Task { @MainActor [weak self] in
+                self?.discoveredPeers = peers
+                self?.refreshNamesFromBonjour()
+            }
         }
         linkService = service
         try service.start(enableBonjour: enableBonjour)
@@ -307,7 +326,7 @@ public final class FleetNodeController {
         )
         if let service = linkService {
             let peers = nodes.filter { !$0.isLocal }
-            await withTaskGroup(of: (FleetNode, Result<(telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16), Error>).self) { group in
+            await withTaskGroup(of: (FleetNode, Result<(telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16, reportedName: String, reportedNodeID: String, reportedPublicKey: String, reportedFingerprint: String, advertisedAddresses: [String]), Error>).self) { group in
                 for peer in peers {
                     group.addTask {
                         do {
@@ -328,7 +347,7 @@ public final class FleetNodeController {
     }
 
     private func applyProbeOutcome(
-        _ outcome: Result<(telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16), Error>,
+        _ outcome: Result<(telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16, reportedName: String, reportedNodeID: String, reportedPublicKey: String, reportedFingerprint: String, advertisedAddresses: [String]), Error>,
         for peer: FleetNode,
         service: OpsDeckLinkService
     ) async {
@@ -345,7 +364,11 @@ public final class FleetNodeController {
             recordVerifiedKind(result.verifiedHeadless, for: peer.id)
             if let idx = nodes.firstIndex(where: { $0.id == peer.id }), result.linkType != .unknown {
                 nodes[idx].linkType = result.linkType
-                nodes[idx].linkDetail = "via \(result.linkType.badgeLabel)"
+                if PeerAddressing.isTailscaleAddress(result.resolvedHost) {
+                    nodes[idx].linkDetail = "via Tailscale"
+                } else {
+                    nodes[idx].linkDetail = "via \(result.linkType.badgeLabel)"
+                }
             }
             if !peer.isOnline {
                 appendEvent("\(peer.effectiveName) online", tone: .success)
@@ -353,12 +376,24 @@ public final class FleetNodeController {
             if pendingRelinkIDs.contains(peer.id) {
                 await relink(peer, with: service)
             }
+            applyReportedPeerName(
+                result.reportedName,
+                to: peer.id,
+                reportedNodeID: result.reportedNodeID,
+                reportedPublicKey: result.reportedPublicKey,
+                reportedFingerprint: result.reportedFingerprint
+            )
+            rememberAdvertisedTailscaleAddresses(result.advertisedAddresses, for: peer.id)
             if let remoteRoster = result.roster?.payload {
                 integrateRemoteRoster(remoteRoster, from: peer.id)
             }
             recomputeDerivedState()
         case .failure:
             nodes = FleetRosterCoordinator.recordProbeFailure(nodeID: peer.id, in: nodes)
+            if let idx = nodes.firstIndex(where: { $0.id == peer.id && !$0.isLocal }),
+               nodes[idx].reachability == .unavailable {
+                nodes[idx].linkDetail = unreachableReason(for: nodes[idx], service: service)
+            }
             if peer.isOnline, let updated = nodes.first(where: { $0.id == peer.id }), !updated.isOnline {
                 appendEvent("\(updated.effectiveName) unavailable · greyed", tone: .warning)
             }
@@ -368,6 +403,8 @@ public final class FleetNodeController {
 
     private func promoteWorkingEndpoint(host: String, port: UInt16, for peerID: String) {
         guard let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }) else { return }
+        // A user-configured order stays as saved. The working endpoint is remembered only as the sticky runtime choice.
+        if nodes[idx].addressOrderLocked == true { return }
         let oldHost = nodes[idx].hostAddress
         let oldPort = nodes[idx].port
         guard oldHost != host || oldPort != port else { return }
@@ -375,8 +412,15 @@ public final class FleetNodeController {
         if !oldHost.isEmpty, !InterfaceClassifier.isLoopbackAddress(oldHost), !alts.contains(oldHost) {
             alts.insert(oldHost, at: 0)
         }
-        if alts.count > 6 {
-            alts = Array(alts.prefix(6))
+        if alts.count > 12 {
+            let tail = alts.filter { PeerAddressing.isTailscaleAddress($0) }
+            var kept = Array(alts.prefix(12))
+            for address in tail where !kept.contains(address) {
+                if let drop = kept.lastIndex(where: { !PeerAddressing.isTailscaleAddress($0) }) {
+                    kept[drop] = address
+                }
+            }
+            alts = kept
         }
         nodes[idx].hostAddress = host
         nodes[idx].port = port
@@ -592,16 +636,70 @@ public final class FleetNodeController {
     }
 
     /// Links another Mac with the code that it shows.
+    /// host may be one address or an ordered list separated by commas, semicolons, or newlines.
     public func link(host: String, port: UInt16, code: String, expectedFingerprint: String?) async throws {
         guard let service = linkService else {
             throw OpsDeckPairingError.connectionFailed("This node is not running.")
         }
-        integratePairedPeer(try await service.pairWithPeer(
-            host: host,
-            port: port,
-            code: code,
-            expectedFingerprint: expectedFingerprint
-        ))
+        let ordered = PeerAddressing.orderedUnique(PeerAddressing.parseOrderedList(host))
+        guard let first = ordered.first else {
+            throw OpsDeckPairingError.invalidHostOrPort
+        }
+        var lastError: Error = OpsDeckPairingError.timeout
+        var outcome: PairedPeerOutcome?
+        var reached: String?
+        for candidate in ordered {
+            do {
+                outcome = try await service.pairWithPeer(
+                    host: candidate,
+                    port: port,
+                    code: code,
+                    expectedFingerprint: expectedFingerprint
+                )
+                reached = candidate
+                break
+            } catch {
+                lastError = error
+            }
+        }
+        guard let paired = outcome, let reached else { throw lastError }
+        var adjusted = paired
+        if ordered.count > 1 {
+            adjusted = PairedPeerOutcome(
+                node: {
+                    var node = paired.node
+                    node.hostAddress = ordered[0]
+                    node.alternateAddresses = Array(ordered.dropFirst())
+                    node.addressOrderLocked = true
+                    return node
+                }(),
+                reportedNodeKind: paired.reportedNodeKind,
+                verifiedStatus: paired.verifiedStatus,
+                verifiedRoster: paired.verifiedRoster,
+                fleetPSK: paired.fleetPSK
+            )
+            if reached.caseInsensitiveCompare(ordered[0]) != .orderedSame {
+                service.rememberStickyEndpoint(nodeID: paired.node.id, host: reached, port: port)
+            }
+        }
+        integratePairedPeer(adjusted)
+    }
+
+    /// Replaces a peer's ordered address list and locks that order.
+    public func setOrderedAddresses(_ addresses: [String], for peerID: String) {
+        let ordered = PeerAddressing.orderedUnique(addresses)
+        guard let first = ordered.first,
+              let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }) else { return }
+        nodes[idx].hostAddress = first
+        nodes[idx].alternateAddresses = Array(ordered.dropFirst())
+        nodes[idx].addressOrderLocked = true
+        persist()
+        recomputeDerivedState()
+    }
+
+    public func orderedAddresses(for peerID: String) -> [String] {
+        guard let peer = nodes.first(where: { $0.id == peerID }) else { return [] }
+        return PeerAddressing.orderedUnique([peer.hostAddress] + peer.alternateAddresses)
     }
 
     private func integratePairedPeer(_ outcome: PairedPeerOutcome) {
@@ -629,6 +727,13 @@ public final class FleetNodeController {
         }
         if let idx = nodes.firstIndex(where: { $0.id == peer.id }) {
             peer.customLabel = nodes[idx].customLabel
+            // Re-pairing with a single address must not erase a user-configured ordered list.
+            if nodes[idx].addressOrderLocked == true, peer.addressOrderLocked != true {
+                peer.hostAddress = nodes[idx].hostAddress
+                peer.alternateAddresses = nodes[idx].alternateAddresses
+                peer.addressOrderLocked = true
+                peer.nameAliases = nodes[idx].nameAliases
+            }
             // A linked Mac whose stored public key is empty keeps its identity; fill the key only from the proven pairing.
             nodes[idx] = peer
         } else {
@@ -692,6 +797,17 @@ public final class FleetNodeController {
         if result.didApplyRemotePlan {
             appendEvent("Synced shared role plan (epoch \(fleetEpoch))", tone: .info)
         }
+        // The signer reporting its own roster name refreshes that Mac even when roster rules block third-party renames.
+        if let signerID, let own = remote.members.first(where: { $0.nodeID == signerID }),
+           let peer = nodes.first(where: { $0.id == signerID && !$0.isLocal }) {
+            applyReportedPeerName(
+                own.displayName,
+                to: signerID,
+                reportedNodeID: signerID,
+                reportedPublicKey: peer.publicKeyBase64,
+                reportedFingerprint: peer.tlsFingerprint
+            )
+        }
         persist()
         recomputeDerivedState()
     }
@@ -754,9 +870,21 @@ public final class FleetNodeController {
     // MARK: - Saved state and sync
 
     public func rosterSnapshot() -> FleetRosterSnapshot {
-        FleetRosterSnapshot(
+        let advertised = LocalTailscaleAdvertisement.addresses()
+        let members = nodes.map { node -> RosterMemberEntry in
+            var entry = RosterMemberEntry(node: node)
+            guard node.isLocal, !advertised.isEmpty else { return entry }
+            var alts = entry.alternateAddresses ?? []
+            for address in advertised where address.caseInsensitiveCompare(entry.hostAddress) != .orderedSame
+                && !alts.contains(where: { $0.caseInsensitiveCompare(address) == .orderedSame }) {
+                alts.append(address)
+            }
+            entry.alternateAddresses = alts
+            return entry
+        }
+        return FleetRosterSnapshot(
             fleetEpoch: fleetEpoch,
-            members: nodes.map(RosterMemberEntry.init),
+            members: members,
             unenrolledIDs: Array(unenrolledIDs),
             rolePlan: rolePlan
         )
@@ -775,6 +903,126 @@ public final class FleetNodeController {
         }
     }
 
+
+
+    /// Stores Tailscale addresses a peer advertised for itself, so later probes can fall back to them.
+    func rememberAdvertisedTailscaleAddresses(_ addresses: [String], for peerID: String) {
+        guard let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }) else { return }
+        var alts = nodes[idx].alternateAddresses
+        var changed = false
+        for raw in addresses {
+            let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !address.isEmpty, PeerAddressing.isTailscaleAddress(address) else { continue }
+            if address.caseInsensitiveCompare(nodes[idx].hostAddress) == .orderedSame { continue }
+            if alts.contains(where: { $0.caseInsensitiveCompare(address) == .orderedSame }) { continue }
+            alts.append(address)
+            changed = true
+        }
+        guard changed else { return }
+        nodes[idx].alternateAddresses = alts
+        persist()
+    }
+
+    /// Rewrites earlier event text so history follows the peer's current name.
+    private func rewriteEvents(from oldName: String, to newName: String) {
+        guard !oldName.isEmpty, oldName != newName else { return }
+        events = events.map { event in
+            guard !event.message.hasPrefix("Renamed "), event.message.contains(oldName) else { return event }
+            var updated = event
+            updated.message = event.message.replacingOccurrences(of: oldName, with: newName)
+            return updated
+        }
+    }
+
+    /// Refreshes a stored display name from a name the peer reported for itself.
+    /// Identity stays the node ID plus the pinned key and fingerprint. A user-set custom label is left alone.
+    @discardableResult
+    func applyReportedPeerName(
+        _ reported: String,
+        to peerID: String,
+        reportedNodeID: String,
+        reportedPublicKey: String,
+        reportedFingerprint: String
+    ) -> Bool {
+        let name = reported.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, reportedNodeID == peerID else { return false }
+        guard let idx = nodes.firstIndex(where: { $0.id == peerID && !$0.isLocal }) else { return false }
+        let storedKey = nodes[idx].publicKeyBase64
+        let storedFP = nodes[idx].tlsFingerprint
+        if !storedKey.isEmpty, !reportedPublicKey.isEmpty, storedKey != reportedPublicKey { return false }
+        if !storedFP.isEmpty, !reportedFingerprint.isEmpty, storedFP != reportedFingerprint { return false }
+        if storedKey.isEmpty && storedFP.isEmpty { return false }
+        nodes[idx].reportedName = name
+        let current = nodes[idx].displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard current.caseInsensitiveCompare(name) != .orderedSame else {
+            persist()
+            return false
+        }
+        var aliases = nodes[idx].nameAliases ?? []
+        if !current.isEmpty, !aliases.contains(where: { $0.caseInsensitiveCompare(current) == .orderedSame }) {
+            aliases.append(current)
+        }
+        nodes[idx].nameAliases = aliases
+        let oldShown = current.isEmpty ? peerID : current
+        nodes[idx].displayName = name
+        rewriteEvents(from: oldShown, to: name)
+        appendEvent("Renamed \(oldShown) → \(name)", tone: .info)
+        persist()
+        recomputeDerivedState()
+        return true
+    }
+
+    /// Applies a previously recorded reported name, so a stale saved display name is corrected at launch.
+    func migrateReportedNamesAtLaunch() {
+        let pending = nodes.filter { !$0.isLocal }.compactMap { peer -> (String, String)? in
+            guard let reported = peer.reportedName?.trimmingCharacters(in: .whitespacesAndNewlines), !reported.isEmpty else { return nil }
+            return (peer.id, reported)
+        }
+        for (id, reported) in pending {
+            guard let peer = nodes.first(where: { $0.id == id }) else { continue }
+            applyReportedPeerName(reported, to: id, reportedNodeID: id, reportedPublicKey: peer.publicKeyBase64, reportedFingerprint: peer.tlsFingerprint)
+        }
+    }
+
+    func refreshNamesFromBonjour() {
+        guard let service = linkService else { return }
+        let advertised = service.advertisedNodeNames()
+        for (nodeID, rawName) in advertised {
+            guard let peer = nodes.first(where: { $0.id == nodeID && !$0.isLocal }) else { continue }
+            var name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let range = name.range(of: #" \(\d+\)$"#, options: .regularExpression) {
+                name.removeSubrange(range)
+            }
+            applyReportedPeerName(name, to: nodeID, reportedNodeID: nodeID, reportedPublicKey: peer.publicKeyBase64, reportedFingerprint: peer.tlsFingerprint)
+        }
+    }
+
+    func unreachableReason(for peer: FleetNode, service: OpsDeckLinkService?) -> String {
+        let known = PeerAddressing.orderedUnique([peer.hostAddress] + peer.alternateAddresses)
+            .filter { !$0.isEmpty && !InterfaceClassifier.isLoopbackAddress($0) }
+        let tailscaleOnly = !known.isEmpty && known.allSatisfy { PeerAddressing.isTailscaleAddress($0) }
+        let endpoints = service?.candidateEndpoints(for: peer) ?? known.map { (host: $0, port: peer.port) }
+        let triedList = endpoints.map { "\($0.host):\($0.port)" }
+        let triedText = triedList.isEmpty ? "" : " Tried " + triedList.joined(separator: ", ") + "."
+        if tailscaleOnly && !InterfaceClassifier.localHasTailscaleAddress() {
+            return "Reachable only over Tailscale. This Mac isn't on Tailscale." + triedText
+        }
+        if !triedList.isEmpty {
+            return "No known address answered (tried \(triedList.count)): " + triedList.joined(separator: ", ")
+        }
+        let via = peer.linkType.badgeLabel
+        let pretty: String
+        switch peer.linkType {
+        case .wifi: pretty = "Wi-Fi"
+        case .ethernet: pretty = "Ethernet"
+        case .thunderbolt: pretty = "Thunderbolt"
+        case .tailscale: pretty = "Tailscale"
+        case .vpn: pretty = "VPN"
+        case .loopback: pretty = "this Mac"
+        case .unknown: pretty = via
+        }
+        return "Last seen via \(pretty) \(peer.lastSeenLabel())"
+    }
     private func persist() {
         save { state in
             state.localCustomLabel = nodes.first(where: \.isLocal)?.customLabel

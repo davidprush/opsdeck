@@ -213,7 +213,7 @@ struct OpsDeckApp: App {
         if let idx = args.firstIndex(of: "--sheet"), idx + 1 < args.count {
             switch args[idx + 1].lowercased() {
             case "add-mac-timeout":
-                model.pairHostInput = "mini-headless.local"
+                model.pairHostInput = "example-mac.local"
                 model.pairPortInput = "47921"
                 model.pairCodeInput = "482910"
                 model.pairErrorMessage = "Peer connection timed out."

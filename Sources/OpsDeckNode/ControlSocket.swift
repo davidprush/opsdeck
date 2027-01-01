@@ -115,7 +115,7 @@ public final class ControlServer {
             return
         }
         Task { @MainActor in
-            if let reply = try? JSONEncoder().encode(runner.run(request)) {
+            if let reply = try? JSONEncoder().encode(await runner.runAsync(request)) {
                 _ = ControlSocket.writeAll(connection, reply)
             }
             close(connection)

@@ -13,6 +13,8 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
     public var memoryTotalGB: Double
     public var hostAddress: String
     public var alternateAddresses: [String]?
+    public var addressOrderLocked: Bool?
+    public var nameAliases: [String]?
     public var port: UInt16
     public var linkType: LinkType
     public var tlsFingerprint: String
@@ -28,6 +30,8 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
         memoryTotalGB: Double,
         hostAddress: String,
         alternateAddresses: [String]? = nil,
+        addressOrderLocked: Bool? = nil,
+        nameAliases: [String]? = nil,
         port: UInt16,
         linkType: LinkType,
         tlsFingerprint: String,
@@ -42,6 +46,8 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
         self.memoryTotalGB = memoryTotalGB
         self.hostAddress = hostAddress
         self.alternateAddresses = alternateAddresses
+        self.addressOrderLocked = addressOrderLocked
+        self.nameAliases = nameAliases
         self.port = port
         self.linkType = linkType
         self.tlsFingerprint = tlsFingerprint
@@ -58,6 +64,8 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
         self.memoryTotalGB = node.memoryTotalGB
         self.hostAddress = node.hostAddress
         self.alternateAddresses = node.alternateAddresses.isEmpty ? nil : node.alternateAddresses
+        self.addressOrderLocked = node.addressOrderLocked
+        self.nameAliases = node.nameAliases
         self.port = node.port
         self.linkType = node.linkType
         self.tlsFingerprint = node.tlsFingerprint
@@ -75,8 +83,10 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
             memoryTotalGB: memoryTotalGB,
             hostAddress: hostAddress,
             alternateAddresses: alternateAddresses ?? [],
+            addressOrderLocked: addressOrderLocked,
+            nameAliases: nameAliases,
             port: port,
-            linkType: linkType,
+            linkType: (linkType != .loopback && PeerAddressing.isTailscaleAddress(hostAddress)) ? .tailscale : linkType,
             tlsFingerprint: tlsFingerprint,
             publicKeyBase64: publicKeyBase64,
             isLocal: false,
@@ -85,6 +95,35 @@ public struct RosterMemberEntry: Codable, Equatable, Identifiable, Sendable {
             lastSeen: Date(),
             telemetry: NodeTelemetrySnapshot(ramTotalGB: memoryTotalGB)
         )
+    }
+}
+
+extension RosterMemberEntry {
+    private enum EncodingKeys: String, CodingKey {
+        case nodeID, displayName, customLabel, chipName, coreSummary, hardwareSummary
+        case memoryTotalGB, hostAddress, alternateAddresses, addressOrderLocked, nameAliases
+        case port, linkType, tlsFingerprint, publicKeyBase64
+    }
+
+    /// Older builds cannot decode the Tailscale case. Send the existing VPN value instead;
+    /// each Mac classifies the link from the address it actually connects to.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: EncodingKeys.self)
+        try c.encode(nodeID, forKey: .nodeID)
+        try c.encode(displayName, forKey: .displayName)
+        try c.encodeIfPresent(customLabel, forKey: .customLabel)
+        try c.encode(chipName, forKey: .chipName)
+        try c.encode(coreSummary, forKey: .coreSummary)
+        try c.encode(hardwareSummary, forKey: .hardwareSummary)
+        try c.encode(memoryTotalGB, forKey: .memoryTotalGB)
+        try c.encode(hostAddress, forKey: .hostAddress)
+        try c.encodeIfPresent(alternateAddresses, forKey: .alternateAddresses)
+        try c.encodeIfPresent(addressOrderLocked, forKey: .addressOrderLocked)
+        try c.encodeIfPresent(nameAliases, forKey: .nameAliases)
+        try c.encode(port, forKey: .port)
+        try c.encode(linkType == .tailscale ? LinkType.vpn : linkType, forKey: .linkType)
+        try c.encode(tlsFingerprint, forKey: .tlsFingerprint)
+        try c.encode(publicKeyBase64, forKey: .publicKeyBase64)
     }
 }
 
@@ -230,24 +269,50 @@ public enum FleetRosterCoordinator {
                     if remote.fleetEpoch > currentEpoch {
                         existing.customLabel = member.customLabel
                     }
+                    if existing.displayName != member.displayName, !existing.displayName.isEmpty {
+                        var aliases = existing.nameAliases ?? []
+                        if !aliases.contains(where: { $0.caseInsensitiveCompare(existing.displayName) == .orderedSame }) {
+                            aliases.append(existing.displayName)
+                        }
+                        existing.nameAliases = aliases
+                    }
                     existing.displayName = member.displayName
                 }
                 // Never overwrite a locally known non-loopback address with a remote roster's address.
-                // Merge remote addresses into alternateAddresses so multi-endpoint fallback stays rich.
+                // A user-configured order is kept exactly; remote addresses are only appended.
                 let remoteCandidates = ([member.hostAddress] + (member.alternateAddresses ?? []))
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty && !InterfaceClassifier.isLoopbackAddress($0) }
-                if existing.hostAddress.isEmpty || InterfaceClassifier.isLoopbackAddress(existing.hostAddress),
+                var locked = existing.addressOrderLocked == true
+                // A remote user-configured order is adopted only when this Mac has not locked its own order.
+                if !locked, member.addressOrderLocked == true, let firstRemote = remoteCandidates.first {
+                    existing.hostAddress = firstRemote
+                    existing.alternateAddresses = Array(remoteCandidates.dropFirst())
+                    existing.addressOrderLocked = true
+                    existing.port = member.port
+                    locked = true
+                }
+                if !locked,
+                   existing.hostAddress.isEmpty || InterfaceClassifier.isLoopbackAddress(existing.hostAddress),
                    let firstUsable = remoteCandidates.first {
                     existing.hostAddress = firstUsable
                     existing.port = member.port
                 }
                 var mergedAlts = existing.alternateAddresses
-                for candidate in remoteCandidates where candidate != existing.hostAddress && !mergedAlts.contains(candidate) {
+                for candidate in remoteCandidates where candidate.caseInsensitiveCompare(existing.hostAddress) != .orderedSame
+                    && !mergedAlts.contains(where: { $0.caseInsensitiveCompare(candidate) == .orderedSame }) {
                     mergedAlts.append(candidate)
                 }
-                if mergedAlts.count > 6 {
-                    mergedAlts = Array(mergedAlts.prefix(6))
+                if !locked, mergedAlts.count > 12 {
+                    // Keep Tailscale alternates if the cap would otherwise drop them.
+                    let tail = mergedAlts.filter { PeerAddressing.isTailscaleAddress($0) }
+                    var kept = Array(mergedAlts.prefix(12))
+                    for address in tail where !kept.contains(address) {
+                        if let drop = kept.lastIndex(where: { !PeerAddressing.isTailscaleAddress($0) }) {
+                            kept[drop] = address
+                        }
+                    }
+                    mergedAlts = kept
                 }
                 existing.alternateAddresses = mergedAlts
                 nodesByID[member.nodeID] = existing

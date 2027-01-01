@@ -142,7 +142,7 @@ func send(_ request: NodeRequest, _ options: Options) throws -> NodeReply {
     let claim = try NodeClaim.acquire(directory: options.directory, kind: .command)
     return withExtendedLifetime(claim) {
         let node = FleetNodeController(stateDirectory: options.stateDirectory, preferredPort: options.port)
-        return NodeCommandRunner(node: node, kind: nil).run(request)
+        return NodeCommandRunner(node: node, kind: nil).runForOneShotCLI(request)
     }
 }
 

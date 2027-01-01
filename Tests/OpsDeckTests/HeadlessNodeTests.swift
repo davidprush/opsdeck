@@ -270,18 +270,48 @@ struct HeadlessNodeTests {
         #expect(NodePort.occupant(of: 47945) == nil)
         try node.start(enableBonjour: false)
         defer { node.stop() }
-        try await waitUntil { node.isListening }
+        let clock = ContinuousClock()
+        let socketPath = ControlSocket.path(in: folder)
+        let readyDeadline = clock.now.advanced(by: .seconds(20))
+        while clock.now < readyDeadline && !(node.isListening && FileManager.default.fileExists(atPath: socketPath)) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(node.isListening)
+        #expect(FileManager.default.fileExists(atPath: socketPath))
 
-        let reply = try await Task.detached {
-            try ControlClient.send(NodeRequest(arguments: ["pair"]), directory: folder)
-        }.value
+        // Both commands are read-only. Under load, the socket or the main actor may take longer to answer.
+        func sendWithRetry(_ command: String) async throws -> NodeReply? {
+            let deadline = clock.now.advanced(by: .seconds(20))
+            while true {
+                do {
+                    let result = try await Task.detached {
+                        try ControlClient.send(NodeRequest(arguments: [command]), directory: folder)
+                    }.value
+                    if let result, result.ok { return result }
+                    if clock.now >= deadline { return result }
+                } catch {
+                    if clock.now >= deadline { throw error }
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        let ready = try await sendWithRetry("status")
+        try #require(ready?.ok == true)
+
+        let reply = try await sendWithRetry("pair")
         let text = try #require(reply?.text)
         #expect(text.contains(node.pairingCode))
         #expect(text.contains("47945"))
         #expect(text.contains(node.localIdentity.tlsFingerprint))
 
         let name = node.nodes[0].displayName
-        let occupant = await Task.detached { NodePort.occupant(of: 47945) }.value
+        // The port probe itself gives up after about a second, so retry it for a bounded time under load.
+        let portDeadline = clock.now.advanced(by: .seconds(20))
+        var occupant = await Task.detached { NodePort.occupant(of: 47945, timeoutSeconds: 1.0) }.value
+        while occupant != .opsDeck(name: name) && clock.now < portDeadline {
+            try await Task.sleep(for: .milliseconds(200))
+            occupant = await Task.detached { NodePort.occupant(of: 47945, timeoutSeconds: 1.0) }.value
+        }
         #expect(occupant == .opsDeck(name: name))
 
         server.stop()

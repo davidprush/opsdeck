@@ -72,6 +72,7 @@ public enum NodeDoctor {
         checks.append(checkFirewall(executable: exec))
         checks.append(checkAutoStart(executable: exec))
         checks.append(checkInterfaces())
+        checks.append(checkVPNDefaultRoute())
 
         return DoctorReport(checkedAt: Date(), port: port, checks: checks)
     }
@@ -191,6 +192,31 @@ public enum NodeDoctor {
             }
         }
         return ok
+    }
+
+
+    /// Warns when a VPN utun owns the default route and that interface is not Tailscale.
+    static func checkVPNDefaultRoute() -> DoctorCheck {
+        let result = runTool("/sbin/route", ["-n", "get", "default"])
+        var iface = ""
+        for line in result.output.split(separator: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("interface:") {
+                iface = trimmed.split(separator: ":").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+            }
+        }
+        guard iface.lowercased().hasPrefix("utun") else {
+            return DoctorCheck(name: "VPN Route", status: .pass, summary: "Default route is not a VPN tunnel")
+        }
+        let tailscale = InterfaceClassifier.interfaceHasTailscaleAddress(iface)
+        if tailscale {
+            return DoctorCheck(name: "VPN Route", status: .pass, summary: "Default route uses Tailscale on \(iface)")
+        }
+        return DoctorCheck(
+            name: "VPN Route",
+            status: .warn,
+            summary: "Default route uses \(iface), a VPN that is not Tailscale. A VPN such as ProtonVPN may be capturing LAN routes."
+        )
     }
 
     private static func runTool(_ path: String, _ arguments: [String]) -> (status: Int32, output: String) {

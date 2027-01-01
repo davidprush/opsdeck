@@ -2,15 +2,43 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_REAL="$(cd "$ROOT_DIR" && pwd -P)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/OpsDeck.app"
 DMG_STAGING="$DIST_DIR/dmg-staging"
-DMG_PATH="${OPSDECK_DMG_OUT:-$DIST_DIR/OpsDeck-2.0.3.dmg}"
+DMG_PATH="${OPSDECK_DMG_OUT:-$DIST_DIR/OpsDeck-2.0.6.dmg}"
+
+BUILD_FLAGS=(
+  -Xcc "-ffile-prefix-map=$ROOT_DIR=."
+  -Xcxx "-ffile-prefix-map=$ROOT_DIR=."
+  -Xswiftc -file-prefix-map -Xswiftc "$ROOT_DIR=."
+  -Xswiftc -debug-prefix-map -Xswiftc "$ROOT_DIR=."
+  -Xcc "-ffile-prefix-map=$ROOT_DIR/.build/checkouts=deps"
+  -Xcxx "-ffile-prefix-map=$ROOT_DIR/.build/checkouts=deps"
+  -Xswiftc -file-prefix-map -Xswiftc "$ROOT_DIR/.build/checkouts=deps"
+  -Xswiftc -debug-prefix-map -Xswiftc "$ROOT_DIR/.build/checkouts=deps"
+  -Xcc "-ffile-prefix-map=$HOME=."
+  -Xcxx "-ffile-prefix-map=$HOME=."
+  -Xswiftc -file-prefix-map -Xswiftc "$HOME=."
+  -Xswiftc -debug-prefix-map -Xswiftc "$HOME=."
+)
+if [ "$ROOT_REAL" != "$ROOT_DIR" ]; then
+  BUILD_FLAGS+=(
+    -Xcc "-ffile-prefix-map=$ROOT_REAL=."
+    -Xcxx "-ffile-prefix-map=$ROOT_REAL=."
+    -Xswiftc -file-prefix-map -Xswiftc "$ROOT_REAL=."
+    -Xswiftc -debug-prefix-map -Xswiftc "$ROOT_REAL=."
+    -Xcc "-ffile-prefix-map=$ROOT_REAL/.build/checkouts=deps"
+    -Xcxx "-ffile-prefix-map=$ROOT_REAL/.build/checkouts=deps"
+    -Xswiftc -file-prefix-map -Xswiftc "$ROOT_REAL/.build/checkouts=deps"
+    -Xswiftc -debug-prefix-map -Xswiftc "$ROOT_REAL/.build/checkouts=deps"
+  )
+fi
 
 echo "=== Building standalone native mlx-swift OpsDeck release binary (-j 2 to respect swap cap) ==="
 cd "$ROOT_DIR"
-swift build -c release -j 2 --product OpsDeckApp
-swift build -c release -j 2 --product opsdeckctl
+swift build -c release -j 2 "${BUILD_FLAGS[@]}" --product OpsDeckApp
+swift build -c release -j 2 "${BUILD_FLAGS[@]}" --product opsdeckctl
 
 BIN_DIR="$(swift build -c release --show-bin-path)"
 rm -rf "$APP_DIR" "$DMG_STAGING" "$DMG_PATH" "$DMG_PATH.sha256"
@@ -19,6 +47,9 @@ mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BIN_DIR/OpsDeckApp" "$APP_DIR/Contents/MacOS/OpsDeck"
 cp "$BIN_DIR/opsdeckctl" "$APP_DIR/Contents/MacOS/opsdeckctl"
 chmod +x "$APP_DIR/Contents/MacOS/OpsDeck" "$APP_DIR/Contents/MacOS/opsdeckctl"
+
+echo "=== Stripping local debug symbols from release binaries ==="
+strip -S -x "$APP_DIR/Contents/MacOS/OpsDeck" "$APP_DIR/Contents/MacOS/opsdeckctl"
 
 echo "=== Bundling native mlx-swift Metal shader library (mlx.metallib / Cmlx bundle) ==="
 METALLIB_FOUND=0
@@ -67,9 +98,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.3</string>
+    <string>2.0.6</string>
     <key>CFBundleVersion</key>
-    <string>203</string>
+    <string>208</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>
@@ -105,11 +136,10 @@ if xcrun actool "$ICON_SRC/AppIcon.icon" \
   cp "$ICON_COMPILE_DIR/Assets.car" "$ICON_SRC/Assets.car"
   cp "$ICON_COMPILE_DIR/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
   echo "Compiled fresh Assets.car via actool"
-elif [ -f "$ICON_SRC/Assets.car" ]; then
+elif [ -s "$ICON_SRC/Assets.car" ]; then
   cp "$ICON_SRC/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
-fi
-
-if [ ! -s "$APP_DIR/Contents/Resources/Assets.car" ]; then
+  echo "Using precompiled Assets.car"
+else
   echo "ERROR: Assets.car is missing or empty" >&2
   exit 1
 fi
@@ -152,5 +182,7 @@ hdiutil create \
     -format UDZO \
     "$DMG_PATH"
 
-shasum -a 256 "$DMG_PATH" | tee "$DMG_PATH.sha256"
+chmod 644 "$DMG_PATH"
+(cd "$(dirname "$DMG_PATH")" && shasum -a 256 "$(basename "$DMG_PATH")") | tee "$DMG_PATH.sha256"
+chmod 644 "$DMG_PATH.sha256"
 ls -lh "$DMG_PATH"

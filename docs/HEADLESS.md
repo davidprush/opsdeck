@@ -5,20 +5,20 @@ It runs the same encrypted fleet node without opening a window, making it ideal 
 
 ## 1. Install OpsDeck.app on a Headless Mac
 
-Download `OpsDeck-2.0.0.dmg` and copy it to the headless Mac (for example `mini-headless.local`) over SSH:
+Download `OpsDeck-2.0.6.dmg` and copy it to the headless Mac (for example `example-mac.local`) over SSH:
 
 ```zsh
 # Replace with your headless Mac's user and hostname:
-TARGET="admin@mini-headless.local"
-KEY="$HOME/.ssh/id_ed25519"
-DMG="$HOME/Downloads/OpsDeck-2.0.0.dmg"
+TARGET="admin@example-mac.local"
+KEY="$HOME/.ssh/<key-name>"  # use the SSH key filename for this Mac, which may be a custom name
+DMG="$HOME/Downloads/OpsDeck-2.0.6.dmg"
 
-scp -i "$KEY" "$DMG" "$TARGET:/tmp/OpsDeck-2.0.0.dmg"
+scp -i "$KEY" "$DMG" "$TARGET:/tmp/OpsDeck-2.0.6.dmg"
 ssh -t -i "$KEY" "$TARGET" '
   set -euo pipefail
   VOL="$(mktemp -d)"
-  trap "hdiutil detach -quiet \"$VOL\" 2>/dev/null || true; rm -rf \"$VOL\" /tmp/OpsDeck-2.0.0.dmg" EXIT
-  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$VOL" /tmp/OpsDeck-2.0.0.dmg
+  trap "hdiutil detach -quiet \"$VOL\" 2>/dev/null || true; rm -rf \"$VOL\" /tmp/OpsDeck-2.0.6.dmg" EXIT
+  hdiutil attach -quiet -nobrowse -readonly -mountpoint "$VOL" /tmp/OpsDeck-2.0.6.dmg
   mkdir -p ~/Applications
   rm -rf ~/Applications/OpsDeck.app
   ditto "$VOL/OpsDeck.app" ~/Applications/OpsDeck.app
@@ -74,6 +74,6 @@ sudo /usr/libexec/ApplicationFirewall/socketfilterfw \
 
 ## 4. Pair & Plan Roles
 
-In OpsDeck on your desktop Mac, open **Settings → Pairing** (or **Add Mac**) and enter the headless Mac's hostname (e.g. `mini-headless.local`), port (`47921`), and the 6-digit code printed by `opsdeckctl pair`.
+In OpsDeck on your desktop Mac, open **Settings → Pairing** (or **Add Mac**) and enter the headless Mac's hostname (e.g. `example-mac.local`), port (`47921`), and the 6-digit code printed by `opsdeckctl pair`.
 
 Run `opsdeckctl help` for all CLI commands. Every role change, removal, and undo asks `[y/n]`.

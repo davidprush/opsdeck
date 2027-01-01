@@ -9,7 +9,7 @@ import Testing
 /// Minimal loopback TCP listener that accepts sockets and never writes TLS bytes,
 /// deterministically simulating a stalled / blackholed peer.
 private final class SilentTCPListener: @unchecked Sendable {
-    private let listenFD: Int32
+    private var listenFD: Int32
     let port: UInt16
     private let lock = NSLock()
     private var acceptedFDs: [Int32] = []
@@ -48,7 +48,9 @@ private final class SilentTCPListener: @unchecked Sendable {
             while let self {
                 let isStopped = self.lock.withLock { self.stopped }
                 if isStopped { break }
-                let client = accept(self.listenFD, nil, nil)
+                let listenFD = self.lock.withLock { self.listenFD }
+                if listenFD < 0 { break }
+                let client = accept(listenFD, nil, nil)
                 if client < 0 { break }
                 self.lock.withLock {
                     if self.stopped {
@@ -61,16 +63,23 @@ private final class SilentTCPListener: @unchecked Sendable {
         }
     }
 
+    /// Idempotent: the test calls stop(), and deinit calls it again.
+    /// Each descriptor is closed once. After close, the stored fd is set to -1
+    /// so a later stop cannot close a reused descriptor.
     func stop() {
-        let fds: [Int32] = lock.withLock {
+        let (fds, fdToClose): ([Int32], Int32) = lock.withLock {
             stopped = true
             let list = acceptedFDs
             acceptedFDs = []
-            return list
+            let fd = listenFD
+            listenFD = -1
+            return (list, fd)
         }
-        shutdown(listenFD, SHUT_RDWR)
-        close(listenFD)
-        for fd in fds {
+        if fdToClose >= 0 {
+            shutdown(fdToClose, SHUT_RDWR)
+            close(fdToClose)
+        }
+        for fd in fds where fd >= 0 {
             shutdown(fd, SHUT_RDWR)
             close(fd)
         }

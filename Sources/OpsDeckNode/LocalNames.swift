@@ -1,10 +1,16 @@
 import Foundation
 import Darwin
 import SystemConfiguration
+import OpsDeckCore
+import OpsDeckLink
 
 /// Names and addresses at which other Macs can reach this one.
 enum LocalNames {
     static func reachable() -> [String] {
+        reachable(resolvedMagicDNS: nil)
+    }
+
+    static func reachable(resolvedMagicDNS: String?) -> [String] {
         var names: [String] = []
         if let bonjour = SCDynamicStoreCopyLocalHostName(nil) as String? {
             names.append("\(bonjour).local")
@@ -15,6 +21,10 @@ enum LocalNames {
         let host = status == 0 ? String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self) : ""
         if host.contains("."), host != "localhost", !names.contains(where: { $0.caseInsensitiveCompare(host) == .orderedSame }) {
             names.append(host)
+        }
+        let magic = resolvedMagicDNS ?? LocalTailscaleAdvertisement.cachedMagicDNSName()
+        if let magic, !names.contains(where: { $0.caseInsensitiveCompare(magic) == .orderedSame }) {
+            names.append(magic)
         }
         return names + addresses()
     }
@@ -31,7 +41,13 @@ enum LocalNames {
             var text = [CChar](repeating: 0, count: Int(NI_MAXHOST))
             guard getnameinfo(address, socklen_t(address.pointee.sa_len), &text, socklen_t(text.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let bytes = text.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
-            found.append("\(String(decoding: bytes, as: UTF8.self)) (\(String(cString: entry.pointee.ifa_name)))")
+            let ip = String(decoding: bytes, as: UTF8.self)
+            let iface = String(cString: entry.pointee.ifa_name)
+            if PeerAddressing.isTailscaleAddress(ip) {
+                found.append("\(ip) (\(iface), Tailscale)")
+            } else {
+                found.append("\(ip) (\(iface))")
+            }
         }
         return found
     }

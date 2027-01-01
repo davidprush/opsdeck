@@ -114,6 +114,8 @@ public struct OpsDeckWireMessage: Codable, Sendable {
     public var signedProcessAction: SignedStatusEnvelope<ProcessActionRequest>?
     /// Protocol v2: process control response.
     public var processActionResponse: ProcessActionResponse?
+    /// This Mac's own Tailscale IPv4 addresses and MagicDNS name. Older builds ignore the field.
+    public var advertisedAddresses: [String]?
 
     public init(
         kind: Kind,
@@ -140,7 +142,8 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         signedRelink: SignedStatusEnvelope<RelinkStatement>? = nil,
         signedDetailTelemetry: SignedStatusEnvelope<NodeDetailTelemetrySnapshot>? = nil,
         signedProcessAction: SignedStatusEnvelope<ProcessActionRequest>? = nil,
-        processActionResponse: ProcessActionResponse? = nil
+        processActionResponse: ProcessActionResponse? = nil,
+        advertisedAddresses: [String]? = nil
     ) {
         self.kind = kind
         self.nodeID = nodeID
@@ -167,6 +170,7 @@ public struct OpsDeckWireMessage: Codable, Sendable {
         self.signedDetailTelemetry = signedDetailTelemetry
         self.signedProcessAction = signedProcessAction
         self.processActionResponse = processActionResponse
+        self.advertisedAddresses = advertisedAddresses
     }
 }
 
@@ -265,6 +269,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     private var resolvedServices: [String: (host: String, port: UInt16)] = [:]
     private var serviceResolvers: [String: BonjourServiceResolver] = [:]
     private var stickyEndpoints: [String: (host: String, port: UInt16)] = [:]
+    private var resolvedNodeIDs: [String: String] = [:]
 
     public init(
         identity: NodeIdentity,
@@ -307,17 +312,35 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         return pairingCode
     }
 
-    public func start(enableBonjour: Bool = true) throws {
+    static var usesLoopbackListenerForTesting: Bool {
+        let info = ProcessInfo.processInfo
+        if info.environment["OPSDECK_TEST_LOOPBACK"] == "1" { return true }
+        let executable = info.arguments.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+        return ["swiftpm-testing-helper", "swiftpm-xctest-helper", "xctest"].contains(executable)
+    }
+
+    public func start(enableBonjour originalEnableBonjour: Bool = true) throws {
+        let enableBonjour = originalEnableBonjour && !Self.usesLoopbackListenerForTesting
         stop()
         // Implicit TLS: the handshake starts as soon as the TCP connection opens. There is no plain mode.
         let params = LinkTLS.parameters(credential: try tlsCredentialOrThrow(), expectedPublicKey: nil, queue: queue)
         let nwPort = NWEndpoint.Port(rawValue: listeningPort) ?? NWEndpoint.Port(integerLiteral: OpsDeckConstants.defaultPort)
-        let listener = try NWListener(using: params, on: nwPort)
+        let listener: NWListener
+        if Self.usesLoopbackListenerForTesting {
+            // Tests communicate on this Mac only and must not expose a listener to the network.
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
+            listener = try NWListener(using: params)
+        } else {
+            listener = try NWListener(using: params, on: nwPort)
+        }
 
         if enableBonjour {
+            var txt = NWTXTRecord()
+            txt["node"] = identity.nodeID
             listener.service = NWListener.Service(
                 name: localInfo.displayName,
-                type: OpsDeckConstants.bonjourServiceType
+                type: OpsDeckConstants.bonjourServiceType,
+                txtRecord: txt
             )
         }
 
@@ -379,18 +402,28 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             guard let self else { return }
             var seen: [String: (name: String, type: String, domain: String)] = [:] 
+            var advertisedIDs: [String: String] = [:]
             for result in results {
                 if case .service(let name, let type, let domain, _) = result.endpoint {
                     // This Mac's own advertisement is left out after resolving, by host and port,
                     // because Bonjour may have renamed either instance.
                     seen[name] = (name, type, domain)
+                    if case .bonjour(let txt) = result.metadata, let nodeID = txt["node"], !nodeID.isEmpty {
+                        advertisedIDs[name] = nodeID
+                    }
                 }
             }
             self.stateLock.lock()
+            for (name, nodeID) in advertisedIDs {
+                self.resolvedNodeIDs[name] = nodeID
+            }
             self.browsedServices = seen
             // Forget services that went away.
             for gone in self.resolvedServices.keys where seen[gone] == nil {
                 self.resolvedServices[gone] = nil
+            }
+            for gone in self.resolvedNodeIDs.keys where seen[gone] == nil {
+                self.resolvedNodeIDs[gone] = nil
             }
             let toResolve = seen.filter { self.resolvedServices[$0.key] == nil && self.serviceResolvers[$0.key] == nil }
             self.stateLock.unlock()
@@ -608,11 +641,32 @@ public final class OpsDeckLinkService: @unchecked Sendable {
     }
 
     /// Asks a Mac for its status. With localStatus, that Mac also learns this one's status, so one working direction is enough.
+    public func rememberStickyEndpoint(nodeID: String, host: String, port: UInt16) {
+        let clean = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, port > 0 else { return }
+        stateLock.withLock { stickyEndpoints[nodeID] = (clean, port) }
+    }
+
+    /// Bonjour instance names keyed by the stable node ID advertised in TXT.
+    public func advertisedNodeNames() -> [String: String] {
+        stateLock.withLock {
+            var names: [String: String] = [:]
+            for (serviceName, nodeID) in resolvedNodeIDs where !nodeID.isEmpty {
+                names[nodeID] = serviceName
+            }
+            return names
+        }
+    }
+
     public func stickyEndpoint(for nodeID: String) -> (host: String, port: UInt16)? {
         stateLock.withLock { stickyEndpoints[nodeID] }
     }
 
     public func candidateEndpoints(for node: FleetNode) -> [(host: String, port: UInt16)] {
+        candidateEndpoints(for: node, localSubnets: nil)
+    }
+
+    func candidateEndpoints(for node: FleetNode, localSubnets: [LocalLANSubnet]?) -> [(host: String, port: UInt16)] {
         var result: [(host: String, port: UInt16)] = []
         var seen = Set<String>()
 
@@ -625,53 +679,88 @@ public final class OpsDeckLinkService: @unchecked Sendable {
             }
         }
 
-        // 1. Sticky working endpoint first (when port still matches the configured peer port)
+        let configured = PeerAddressing.orderedUnique([node.hostAddress] + node.alternateAddresses)
+        let locked = node.addressOrderLocked == true
+
+        // Sticky is a runtime preference only. It does not rewrite a user-configured order.
         if let sticky = stateLock.withLock({ stickyEndpoints[node.id] }), sticky.port == node.port {
-            appendCandidate(sticky.host, port: sticky.port)
+            if !locked || configured.contains(where: { $0.caseInsensitiveCompare(sticky.host) == .orderedSame }) {
+                appendCandidate(sticky.host, port: sticky.port)
+            }
         }
 
-        // 2. Primary saved address
-        appendCandidate(node.hostAddress, port: node.port)
+        if locked {
+            for address in configured {
+                appendCandidate(address, port: node.port)
+            }
+        } else {
+            appendCandidate(node.hostAddress, port: node.port)
+            let hasLiveTB = InterfaceClassifier.activeNonLoopbackLinkTypes().contains(.thunderbolt)
+            let preferTailscale = InterfaceClassifier.prefersTailscaleAlternates(
+                for: node, subnets: localSubnets ?? InterfaceClassifier.currentLANSubnets()
+            )
+            func addressRank(_ addr: String) -> Int {
+                let lower = addr.lowercased()
+                if lower.hasPrefix("169.254.") { return hasLiveTB ? 0 : 4 }
+                if PeerAddressing.isTailscaleAddress(addr) { return preferTailscale ? 1 : 2 }
+                if lower.hasSuffix(".local") { return 3 }
+                return preferTailscale ? 2 : 1
+            }
+            let sortedAlternates = node.alternateAddresses
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .sorted { addressRank($0) < addressRank($1) }
+            for alt in sortedAlternates {
+                appendCandidate(alt, port: node.port)
+            }
+        }
 
         let primaryIsLoopback = InterfaceClassifier.isLoopbackAddress(node.hostAddress)
 
-        // 3. Known alternate addresses ordered by transport preference (Thunderbolt link-local -> LAN IPv4 -> .local/other)
-        let hasLiveTB = InterfaceClassifier.activeNonLoopbackLinkTypes().contains(.thunderbolt)
-        func addressRank(_ addr: String) -> Int {
-            let lower = addr.lowercased()
-            if lower.hasPrefix("169.254.") { return hasLiveTB ? 0 : 3 }
-            if lower.hasSuffix(".local") { return 2 }
-            return 1
-        }
-        let sortedAlternates = node.alternateAddresses
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .sorted { addressRank($0) < addressRank($1) }
-        for alt in sortedAlternates {
-            appendCandidate(alt, port: node.port)
-        }
-
-        // 4. Bonjour-discovered endpoints matching this Mac's displayName or effectiveName
-        let targets = Set([node.displayName, node.effectiveName].map { Self.normalizedBonjourName($0) }.filter { !$0.isEmpty })
+        // Bonjour: stable node ID first, then current names and retained aliases.
+        let nameTargets = Set(
+            ([node.displayName, node.effectiveName] + (node.nameAliases ?? []))
+                .map { Self.normalizedBonjourName($0) }
+                .filter { !$0.isEmpty }
+        )
         let bonjourMatches: [(host: String, port: UInt16)] = stateLock.withLock {
-            resolvedServices.compactMap { name, ep in
-                let norm = Self.normalizedBonjourName(name)
-                if targets.contains(norm) {
-                    return ep
-                }
-                return nil
+            let byID = resolvedServices.compactMap { name, ep -> (host: String, port: UInt16)? in
+                guard let advertised = resolvedNodeIDs[name], advertised == node.id else { return nil }
+                return (ep.host, ep.port)
             }
+            let byName = resolvedServices.compactMap { name, ep -> (host: String, port: UInt16)? in
+                if let advertised = resolvedNodeIDs[name], !advertised.isEmpty, advertised != node.id {
+                    return nil
+                }
+                let norm = Self.normalizedBonjourName(name)
+                return nameTargets.contains(norm) ? (ep.host, ep.port) : nil
+            }
+            return byID + byName
         }
         for ep in bonjourMatches where (primaryIsLoopback || !InterfaceClassifier.isLoopbackAddress(ep.host)) {
             appendCandidate(ep.host, port: ep.port)
         }
 
-        // 5. Synthesized mDNS .local fallback for non-loopback peers
-        if !primaryIsLoopback, let mdns = Self.synthesizedLocalHost(from: node.displayName) {
+        if !locked, !primaryIsLoopback, let mdns = Self.synthesizedLocalHost(from: node.displayName) {
             appendCandidate(mdns, port: node.port)
         }
 
-        return Array(result.prefix(6))
+        return Self.cappedCandidates(result, limit: 12)
+    }
+
+    /// Keeps a Tailscale candidate even when the list is longer than the cap.
+    static func cappedCandidates(_ candidates: [(host: String, port: UInt16)], limit: Int) -> [(host: String, port: UInt16)] {
+        guard candidates.count > limit else { return candidates }
+        var kept = Array(candidates.prefix(limit))
+        let tailscale = candidates.filter { PeerAddressing.isTailscaleAddress($0.host) }
+        for endpoint in tailscale where !kept.contains(where: { $0.host.caseInsensitiveCompare(endpoint.host) == .orderedSame && $0.port == endpoint.port }) {
+            if let drop = kept.lastIndex(where: { !PeerAddressing.isTailscaleAddress($0.host) }) {
+                kept[drop] = endpoint
+            } else if kept.count < limit + 1 {
+                kept.append(endpoint)
+            }
+        }
+        return kept
     }
 
     private static func normalizedBonjourName(_ name: String) -> String {
@@ -738,7 +827,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         node: FleetNode,
         localStatus: NodeTelemetrySnapshot? = nil,
         timeoutSeconds: TimeInterval = 3.0
-    ) async throws -> (telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16) {
+    ) async throws -> (telemetry: NodeTelemetrySnapshot, rttMs: Double, roster: SignedStatusEnvelope<FleetRosterSnapshot>?, verifiedHeadless: Bool?, linkType: LinkType, resolvedHost: String, resolvedPort: UInt16, reportedName: String, reportedNodeID: String, reportedPublicKey: String, reportedFingerprint: String, advertisedAddresses: [String]) {
         let start = Date()
         let connected = try await connectWithFallback(to: node, timeoutSeconds: timeoutSeconds)
         let conn = connected.conn
@@ -768,7 +857,7 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         let rtt = max(0.2, Date().timeIntervalSince(start) * 1000.0)
         let verified = FleetNode.verifiedHeadless(from: resp.signedNodeKind, peerID: node.id, fingerprint: node.tlsFingerprint)
         let liveLink = Self.linkType(for: conn, host: connected.host)
-        return (env.payload, rtt, resp.signedRoster, verified, liveLink, connected.host, connected.port)
+        return (env.payload, rtt, resp.signedRoster, verified, liveLink, connected.host, connected.port, resp.displayName, resp.nodeID, resp.publicKeyBase64, resp.tlsFingerprint, resp.advertisedAddresses ?? [])
     }
 
     /// Protocol v2: On-demand detailed telemetry for an open System Inspector.
@@ -1005,7 +1094,8 @@ public final class OpsDeckLinkService: @unchecked Sendable {
                         signedStatus: signedStatus,
                         signedRoster: signedRoster,
                         nodeKind: self.nodeKind.rawValue,
-                        signedNodeKind: signedKindStatement()
+                        signedNodeKind: signedKindStatement(),
+                        advertisedAddresses: LocalTailscaleAdvertisement.addresses()
                     )
                     try await self.sendFramed(resp, over: conn)
                 case .rosterSync:
@@ -1262,11 +1352,26 @@ public final class OpsDeckLinkService: @unchecked Sendable {
         ))
     }
 
-    private static func linkType(for conn: NWConnection, host: String) -> LinkType {
+    static func linkType(for conn: NWConnection, host: String) -> LinkType {
+        if InterfaceClassifier.isLoopbackAddress(host) || PeerAddressing.isTailscaleAddress(unscopedHost(host)) {
+            return linkType(host: host, pathType: .unknown)
+        }
+        return linkType(host: host, pathType: InterfaceClassifier.classify(path: conn.currentPath))
+    }
+
+    /// Network may include the interface after "%", for example on a Tailscale address.
+    private static func unscopedHost(_ host: String) -> String {
+        host.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? host
+    }
+
+    /// The peer address decides Tailscale, because the system path can list the underlying LAN interface first.
+    static func linkType(host: String, pathType: LinkType) -> LinkType {
         if InterfaceClassifier.isLoopbackAddress(host) {
             return .loopback
         }
-        let pathType = InterfaceClassifier.classify(path: conn.currentPath)
+        if PeerAddressing.isTailscaleAddress(unscopedHost(host)) {
+            return .tailscale
+        }
         return pathType == .unknown ? InterfaceClassifier.preferredLinkType() : pathType
     }
 

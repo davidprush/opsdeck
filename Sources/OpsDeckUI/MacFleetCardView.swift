@@ -107,7 +107,7 @@ struct MacFleetCardView: View {
         let color = online ? p.textDetail : p.textSecondary
         let size = m.f(11.5, floor: 10.5)
         let pill = DeckPill(
-            text: online ? node.linkType.viaLabel : node.linkType.lastViaLabel,
+            text: online ? node.linkType.viaLabel : node.offlineLinkLabel,
             color: online ? p.blue : p.textSecondary,
             size: m.f(9.5, floor: 8.5)
         )
@@ -116,11 +116,13 @@ struct MacFleetCardView: View {
             .foregroundStyle(color)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
-        let detail = Text(node.linkDetail)
-            .font(.system(size: size, weight: .medium))
-            .foregroundStyle(color)
-            .lineLimit(1)
-            .minimumScaleFactor(0.8)
+        let detail = LinkDetailText(
+            text: node.linkDetail,
+            color: color,
+            size: size,
+            expandable: !online && !node.isChecking && !node.isLocal,
+            p: p
+        )
 
         return VStack(alignment: .leading, spacing: m.s(4)) {
             if m.isTight {
@@ -314,6 +316,10 @@ struct MacFleetCardView: View {
                 Button("Rename Label…") {
                     vm.renamingNode = node
                 }
+                Button("Edit Addresses…") {
+                    vm.editingAddressesNode = node
+                }
+                .disabled(node.isLocal)
                 Divider()
                 Button("Remove from Fleet…", role: .destructive) {
                     if !node.isLocal { vm.pendingRemoveNode = node }
@@ -333,5 +339,61 @@ struct MacFleetCardView: View {
             .fixedSize()
             .accessibilityLabel("More actions for \(node.effectiveName)")
         }
+    }
+}
+
+/// Keeps the card's detail on one line and shows the full text of an unreachable reason on hover or click.
+private struct LinkDetailText: View {
+    let text: String
+    let color: Color
+    let size: CGFloat
+    let expandable: Bool
+    let p: OpsDeckPalette
+    @State private var showFull = false
+
+    var body: some View {
+        let label = Text(text)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+
+        if expandable {
+            Button {
+                showFull.toggle()
+            } label: {
+                label
+            }
+            .buttonStyle(.plain)
+            .help(text)
+            .accessibilityHint("Shows the full reason and every address tried")
+            .popover(isPresented: $showFull) {
+                UnreachableReasonPopoverContent(text: text, size: size, p: p)
+            }
+        } else {
+            label.help(text)
+        }
+    }
+}
+
+/// The click popover that shows the full unreachable reason. Internal so an offscreen render can draw the same view.
+struct UnreachableReasonPopoverContent: View {
+    let text: String
+    let size: CGFloat
+    let p: OpsDeckPalette
+
+    var body: some View {
+        ScrollView(.vertical) {
+            Text(text)
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(p.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding(14)
+        }
+        .frame(width: 320)
+        .frame(maxHeight: 240)
+        .background(p.card)
     }
 }

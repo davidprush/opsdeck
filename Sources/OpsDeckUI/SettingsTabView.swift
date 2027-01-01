@@ -34,10 +34,9 @@ public struct SettingsTabView: View {
             HStack(spacing: m.s(14)) {
                 VStack(alignment: .leading, spacing: 2) {
                     DeckSectionLabel(text: "THIS MAC'S PAIRING CODE", color: p.textSecondary, size: m.f(10))
-                    Text(vm.localPairingCode)
-                        .font(.system(size: m.f(34), weight: .bold, design: p.mono))
-                        .foregroundStyle(p.textPrimary)
-                        .lineLimit(1)
+                    MaskedCodeView(code: vm.localPairingCode, style: .plain,
+                                   fontSize: m.f(34), fontDesign: p.mono,
+                                   textColor: p.textPrimary, buttonColor: p.blue)
                 }
                 .fixedSize()
                 Spacer(minLength: 4)
